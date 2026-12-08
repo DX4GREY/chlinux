@@ -20,7 +20,7 @@ Created by **Dx4Grey**.
     - Kali Linux (Minimal ARM64)
     - Arch Linux ARM
     - Void Linux
-  - Import custom rootfs archives from local storage (`.tar.gz`, `.tar.xz`, `.tar.bz2`, `.tar`) or a custom URL, including a pure-Java XZ streaming fallback piped into root `tar`.
+  - Import custom rootfs archives from local storage (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`) or a custom URL, with built-in native Zstandard (`zstd-jni`) and pure-Java XZ streaming piped into root `tar`.
   - Automatically configures DNS (`/etc/resolv.conf`), `/etc/hosts`, hostname, Android networking groups (`aid_inet`, `aid_net_raw`), and APT sandbox settings.
 
 - **Required 6-Partition Mount Management**

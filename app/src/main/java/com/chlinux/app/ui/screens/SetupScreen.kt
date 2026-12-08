@@ -214,7 +214,7 @@ fun SetupScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Install from a local .tar.gz / .tar.xz / .tar.bz2 archive or a custom tarball URL",
+                                    text = "Install from a local .tar.gz / .tar.xz / .tar.zst / .tar.bz2 archive or a custom tarball URL",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = cs.onSurfaceVariant
                                 )
@@ -308,12 +308,12 @@ fun SetupScreen(
                     OutlinedTextField(
                         value = customSourceInput,
                         onValueChange = { customSourceInput = it },
-                        label = { Text("File Path or URL (.tar.gz / .tar.xz)") },
+                        label = { Text("File Path or URL (.tar.gz / .tar.xz / .tar.zst)") },
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Example: /sdcard/Download/rootfs-arm64.tar.xz or https://.../rootfs.tar.gz",
+                        text = "Example: /sdcard/Download/rootfs-arm64.tar.zst or https://.../rootfs.tar.xz",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant
                     )

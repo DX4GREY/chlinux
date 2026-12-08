@@ -2,6 +2,7 @@ package com.chlinux.app.distro
 
 import android.content.Context
 import com.chlinux.app.root.RootManager
+import com.github.luben.zstd.ZstdInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -916,6 +917,51 @@ EOF
         val tarBin = if (bb != null) "$bb tar" else "tar"
         val archivePath = archiveFile.absolutePath
 
+        if (lower.endsWith(".tar.zst") || lower.endsWith(".tzst")) {
+            val nativeZstd = RootManager.execFast(
+                """
+                if command -v zstd >/dev/null 2>&1; then
+                    echo "SYS_ZSTD"
+                elif command -v zstdcat >/dev/null 2>&1; then
+                    echo "SYS_ZSTDCAT"
+                else
+                    echo "JNI_ZSTD"
+                fi
+                """.trimIndent()
+            ).stdout.trim()
+
+            when {
+                nativeZstd.contains("SYS_ZSTD") -> {
+                    onStatus("Extracting .tar.zst via system zstd + tar...")
+                    val res = RootManager.exec(
+                        "zstd -dc ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L
+                    )
+                    if (res.isSuccess) return
+                    onStatus("System zstd failed (${res.exitCode}), falling back to built-in Zstd...")
+                }
+
+                nativeZstd.contains("SYS_ZSTDCAT") -> {
+                    onStatus("Extracting .tar.zst via zstdcat + tar...")
+                    val res = RootManager.exec(
+                        "zstdcat ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L
+                    )
+                    if (res.isSuccess) return
+                    onStatus("zstdcat failed (${res.exitCode}), falling back to built-in Zstd...")
+                }
+            }
+
+            onStatus("Decompressing Zstandard (.tar.zst) -> root tar...")
+            pipeStreamToRootTar(
+                archiveFile = archiveFile,
+                decompressWrapper = { raw -> ZstdInputStream(raw) },
+                tarBin = tarBin,
+                rootfsPath = rootfsPath
+            )
+            return
+        }
+
         if (lower.endsWith(".tar.xz") || lower.endsWith(".txz")) {
             val nativeTest = RootManager.execFast(
                 """
@@ -953,7 +999,8 @@ EOF
 
             onStatus("Decompressing XZ stream -> root tar...")
             pipeStreamToRootTar(
-                inputStreamProvider = { XZInputStream(BufferedInputStream(FileInputStream(archiveFile), 65536)) },
+                archiveFile = archiveFile,
+                decompressWrapper = { raw -> XZInputStream(raw) },
                 tarBin = tarBin,
                 rootfsPath = rootfsPath
             )
@@ -969,7 +1016,8 @@ EOF
             if (res.isSuccess) return
             onStatus("Direct tar -xzpf failed (${res.exitCode}), piping GZIP -> root tar...")
             pipeStreamToRootTar(
-                inputStreamProvider = { GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile), 65536)) },
+                archiveFile = archiveFile,
+                decompressWrapper = { raw -> GZIPInputStream(raw) },
                 tarBin = tarBin,
                 rootfsPath = rootfsPath
             )
@@ -999,12 +1047,13 @@ EOF
     }
 
     private fun pipeStreamToRootTar(
-        inputStreamProvider: () -> InputStream,
+        archiveFile: File,
+        decompressWrapper: (InputStream) -> InputStream,
         tarBin: String,
         rootfsPath: String
     ) {
         val suBin = RootManager.cachedSuPath
-        val process = ProcessBuilder(
+        val tarProcess = ProcessBuilder(
             suBin,
             "-c",
             "$tarBin -xpf - -C ${sq(rootfsPath)}"
@@ -1013,7 +1062,7 @@ EOF
         val errOutput = StringBuilder()
         val readerThread = Thread {
             try {
-                process.inputStream.bufferedReader().use { br ->
+                tarProcess.inputStream.bufferedReader().use { br ->
                     var line: String?
                     while (br.readLine().also { line = it } != null) {
                         errOutput.append(line).append('\n')
@@ -1024,9 +1073,22 @@ EOF
         }
         readerThread.start()
 
+        // If archive is in /sdcard or another root-only path (Scoped Storage), stream via `su -c cat`
+        var catProcess: Process? = null
+        val rawStream: InputStream = if (archiveFile.canRead()) {
+            BufferedInputStream(FileInputStream(archiveFile), 65536)
+        } else {
+            catProcess = ProcessBuilder(
+                suBin,
+                "-c",
+                "cat ${sq(archiveFile.absolutePath)}"
+            ).start()
+            BufferedInputStream(catProcess.inputStream, 65536)
+        }
+
         try {
-            inputStreamProvider().use { input ->
-                BufferedOutputStream(process.outputStream, 65536).use { out ->
+            decompressWrapper(rawStream).use { input ->
+                BufferedOutputStream(tarProcess.outputStream, 65536).use { out ->
                     val buffer = ByteArray(65536)
                     while (true) {
                         val n = input.read(buffer)
@@ -1037,10 +1099,11 @@ EOF
                 }
             }
         } finally {
+            catProcess?.destroy()
             readerThread.join(5000)
         }
 
-        val exitCode = process.waitFor()
+        val exitCode = tarProcess.waitFor()
         if (exitCode != 0) {
             throw RuntimeException("Root tar extraction failed (exit $exitCode): ${errOutput.toString().take(400)}")
         }

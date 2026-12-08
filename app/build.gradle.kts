@@ -75,8 +75,9 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
 
-    // Pure-Java XZ decompression fallback for .tar.xz rootfs archives
+    // Pure-Java XZ decompression & native Zstandard (zstd) support for .tar.xz / .tar.zst rootfs archives
     implementation("org.tukaani:xz:1.9")
+    implementation("com.github.luben:zstd-jni:1.5.6-6@aar")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
