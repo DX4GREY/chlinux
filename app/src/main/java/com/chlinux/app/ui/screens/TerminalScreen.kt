@@ -348,17 +348,19 @@ fun TerminalScreen(
                             )
                             HorizontalDivider()
                             DropdownMenuItem(
-                                text = { Text("Zoom In (${fontSizeSp.toInt()}sp)") },
+                                text = { Text("Zoom In (${String.format(java.util.Locale.US, "%.1f", fontSizeSp)})") },
                                 leadingIcon = { Icon(Icons.Rounded.ZoomIn, contentDescription = null) },
                                 onClick = {
-                                    applyAndSaveZoom(fontSizeSp + 1.5f)
+                                    val step = if (fontSizeSp < 8f) 1f else 1.5f
+                                    applyAndSaveZoom(fontSizeSp + step)
                                 }
                             )
                             DropdownMenuItem(
-                                text = { Text("Zoom Out (${fontSizeSp.toInt()}sp)") },
+                                text = { Text("Zoom Out (${String.format(java.util.Locale.US, "%.1f", fontSizeSp)})") },
                                 leadingIcon = { Icon(Icons.Rounded.ZoomOut, contentDescription = null) },
                                 onClick = {
-                                    applyAndSaveZoom(fontSizeSp - 1.5f)
+                                    val step = if (fontSizeSp <= 8f) 1f else 1.5f
+                                    applyAndSaveZoom(fontSizeSp - step)
                                 }
                             )
                             DropdownMenuItem(

@@ -358,9 +358,10 @@ class TerminalCanvasView(context: Context) : View(context) {
         )
         textPaint.textSize = px
         val fm = textPaint.fontMetrics
-        cellWidth = max(6f, textPaint.measureText("M"))
-        cellHeight = max(14f, ceil((fm.descent - fm.ascent + fm.leading).toDouble()).toFloat() + 3f)
-        textBaselineOffset = -fm.ascent + 1.5f
+        val extraLeading = (px * 0.08f).coerceIn(1f, 3f)
+        cellWidth = max(2f, textPaint.measureText("M"))
+        cellHeight = max(4f, ceil((fm.descent - fm.ascent + fm.leading).toDouble()).toFloat() + extraLeading)
+        textBaselineOffset = -fm.ascent + extraLeading * 0.5f
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {

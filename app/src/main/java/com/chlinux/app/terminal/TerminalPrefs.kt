@@ -6,7 +6,7 @@ object TerminalPrefs {
     private const val PREFS_NAME = "chlinux_terminal_prefs"
     private const val KEY_FONT_SIZE_SP = "terminal_font_size_sp"
     const val DEFAULT_FONT_SIZE_SP = 13.5f
-    const val MIN_FONT_SIZE_SP = 8f
+    const val MIN_FONT_SIZE_SP = 3f
     const val MAX_FONT_SIZE_SP = 26f
 
     fun getFontSizeSp(context: Context): Float {
