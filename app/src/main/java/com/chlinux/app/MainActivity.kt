@@ -5,11 +5,14 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -18,6 +21,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroOverviewItem
@@ -26,6 +31,7 @@ import com.chlinux.app.root.RootManager
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.service.ChrootTerminalService
 import com.chlinux.app.terminal.ChrootSessionManager
+import com.chlinux.app.ui.components.ProcessingOverlay
 import com.chlinux.app.ui.components.SplashScreen
 import com.chlinux.app.ui.screens.DistroDetailScreen
 import com.chlinux.app.ui.screens.HomeScreen
@@ -39,7 +45,8 @@ import kotlinx.coroutines.launch
 
 private data class PendingTerminalTarget(
     val sessionId: String?,
-    val distroId: String?
+    val distroId: String?,
+    val autoMount: Boolean = false
 )
 
 private sealed class AppRoute {
@@ -52,6 +59,11 @@ private sealed class AppRoute {
 }
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        const val ACTION_LAUNCH_DISTRO_SHORTCUT = "com.chlinux.app.action.LAUNCH_DISTRO_SHORTCUT"
+        const val EXTRA_SHORTCUT_DISTRO_ID = "extra_shortcut_distro_id"
+    }
 
     private val pendingOpenTerminal = MutableStateFlow<PendingTerminalTarget?>(null)
 
@@ -86,11 +98,28 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleNavigationIntent(intent: Intent?) {
-        if (intent?.action == ChrootTerminalService.ACTION_OPEN_TERMINAL) {
-            val sessionId = intent.getStringExtra(ChrootTerminalService.EXTRA_SESSION_ID)
-            val distroId = intent.getStringExtra(ChrootTerminalService.EXTRA_DISTRO_ID)
-            if (!sessionId.isNullOrBlank() || !distroId.isNullOrBlank()) {
-                pendingOpenTerminal.value = PendingTerminalTarget(sessionId, distroId)
+        when (intent?.action) {
+            ChrootTerminalService.ACTION_OPEN_TERMINAL -> {
+                val sessionId = intent.getStringExtra(ChrootTerminalService.EXTRA_SESSION_ID)
+                val distroId = intent.getStringExtra(ChrootTerminalService.EXTRA_DISTRO_ID)
+                if (!sessionId.isNullOrBlank() || !distroId.isNullOrBlank()) {
+                    pendingOpenTerminal.value = PendingTerminalTarget(
+                        sessionId = sessionId,
+                        distroId = distroId,
+                        autoMount = false
+                    )
+                }
+            }
+
+            ACTION_LAUNCH_DISTRO_SHORTCUT -> {
+                val distroId = intent.getStringExtra(EXTRA_SHORTCUT_DISTRO_ID)
+                if (!distroId.isNullOrBlank()) {
+                    pendingOpenTerminal.value = PendingTerminalTarget(
+                        sessionId = null,
+                        distroId = distroId,
+                        autoMount = true
+                    )
+                }
             }
         }
     }
@@ -113,10 +142,12 @@ private fun ChLinuxApp(
     pendingOpenTerminal: MutableStateFlow<PendingTerminalTarget?>,
     onConsumedPendingOpen: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     var route by remember { mutableStateOf<AppRoute>(AppRoute.Splash) }
     var splashStatus by remember { mutableStateOf("Checking root access...") }
+    var shortcutBusyMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingRoot by remember { mutableStateOf(false) }
     var rootStatus by remember { mutableStateOf<RootStatus?>(null) }
 
@@ -158,7 +189,8 @@ private fun ChLinuxApp(
 
     suspend fun resolvePendingTarget(
         target: PendingTerminalTarget,
-        installed: List<DistroOverviewItem>
+        installed: List<DistroOverviewItem>,
+        onStatus: (String) -> Unit
     ): Pair<InstalledDistro, String?>? {
         val bySession = target.sessionId?.let { ChrootSessionManager.findSessionById(it) }
         if (bySession != null) {
@@ -167,8 +199,33 @@ private fun ChLinuxApp(
         val dId = target.distroId ?: return null
         val distro = installed.firstOrNull { it.distro.id == dId }?.distro
             ?: ChrootManager.loadInstalledDistros().firstOrNull { it.id == dId }
-            ?: return null
-        return distro to null
+            ?: run {
+                Toast.makeText(context, "Distro not found", Toast.LENGTH_SHORT).show()
+                return null
+            }
+
+        if (target.autoMount) {
+            val statuses = ChrootManager.getMountStatuses(distro)
+            if (statuses.any { !it.isMounted }) {
+                onStatus("Mounting ${distro.name}...")
+                val (ok, msg) = ChrootManager.mountAll(distro)
+                if (!ok) {
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    return null
+                }
+            }
+            val session = ChrootSessionManager.getOrCreateSessionForDistro(distro)
+            if (!session.isRunning.value && session.exitCode.value == null) {
+                session.start()
+            }
+            return distro to session.sessionId
+        }
+
+        val session = ChrootSessionManager.getOrCreateSessionForDistro(distro)
+        if (!session.isRunning.value && session.exitCode.value == null) {
+            session.start()
+        }
+        return distro to session.sessionId
     }
 
     suspend fun runRootCheckAndRoute(fromSplash: Boolean) {
@@ -198,11 +255,18 @@ private fun ChLinuxApp(
             }
 
             val target = pendingOpenTerminal.value
-            val resolved = if (target != null) resolvePendingTarget(target, installed) else null
+            val resolved = if (target != null) {
+                resolvePendingTarget(target, installed) { msg ->
+                    if (fromSplash) splashStatus = msg
+                }
+            } else {
+                null
+            }
             if (resolved != null) {
                 onConsumedPendingOpen()
                 route = AppRoute.Terminal(resolved.first, resolved.second)
             } else {
+                if (target != null) onConsumedPendingOpen()
                 route = AppRoute.Home
             }
         } else {
@@ -223,7 +287,11 @@ private fun ChLinuxApp(
     LaunchedEffect(pendingTarget, rootStatus?.granted) {
         val target = pendingTarget ?: return@LaunchedEffect
         if (rootStatus?.granted != true) return@LaunchedEffect
-        val resolved = resolvePendingTarget(target, distroOverviews)
+        if (route is AppRoute.Splash) return@LaunchedEffect
+        val resolved = resolvePendingTarget(target, distroOverviews) { msg ->
+            shortcutBusyMessage = msg
+        }
+        shortcutBusyMessage = null
         if (resolved != null) {
             route = AppRoute.Terminal(resolved.first, resolved.second)
         }
@@ -248,86 +316,93 @@ private fun ChLinuxApp(
         }
     }
 
-    when (val current = route) {
-        is AppRoute.Splash -> {
-            SplashScreen(statusText = splashStatus)
-        }
+    Box(modifier = Modifier.fillMaxSize()) {
+        when (val current = route) {
+            is AppRoute.Splash -> {
+                SplashScreen(statusText = splashStatus)
+            }
 
-        is AppRoute.RootGate -> {
-            RootGateScreen(
-                isChecking = isCheckingRoot,
-                rootStatus = rootStatus,
-                onRetryRoot = {
-                    scope.launch { runRootCheckAndRoute(fromSplash = false) }
-                }
-            )
-        }
-
-        is AppRoute.Setup -> {
-            SetupScreen(
-                canNavigateBack = current.canGoBack,
-                onBack = {
-                    route = AppRoute.Home
-                    scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
-                },
-                onInstallComplete = { _ ->
-                    route = AppRoute.Home
-                    scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
-                }
-            )
-        }
-
-        is AppRoute.Home -> {
-            HomeScreen(
-                rootStatus = rootStatus ?: RootStatus(granted = true, suBinary = "su"),
-                distros = distroOverviews,
-                isLoading = isLoadingHome,
-                onRefresh = {
-                    scope.launch { refreshHomeDistros(forceSizeRefresh = true) }
-                },
-                onAddDistro = {
-                    route = AppRoute.Setup(canGoBack = true)
-                },
-                onSelectDistro = { selected ->
-                    route = AppRoute.DistroDetail(selected)
-                }
-            )
-        }
-
-        is AppRoute.DistroDetail -> {
-            DistroDetailScreen(
-                distro = current.distro,
-                onBack = {
-                    route = AppRoute.Home
-                    scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
-                },
-                onOpenChroot = { targetDistro ->
-                    val session = ChrootSessionManager.getOrCreateSessionForDistro(targetDistro)
-                    if (!session.isRunning.value && session.exitCode.value == null) {
-                        session.start()
+            is AppRoute.RootGate -> {
+                RootGateScreen(
+                    isChecking = isCheckingRoot,
+                    rootStatus = rootStatus,
+                    onRetryRoot = {
+                        scope.launch { runRootCheckAndRoute(fromSplash = false) }
                     }
-                    route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
-                },
-                onDistroUpdated = { updated ->
-                    route = AppRoute.DistroDetail(updated)
-                },
-                onDistroDeleted = {
-                    scope.launch {
-                        refreshHomeDistros(forceSizeRefresh = false)
+                )
+            }
+
+            is AppRoute.Setup -> {
+                SetupScreen(
+                    canNavigateBack = current.canGoBack,
+                    onBack = {
                         route = AppRoute.Home
+                        scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+                    },
+                    onInstallComplete = { _ ->
+                        route = AppRoute.Home
+                        scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
                     }
-                }
-            )
+                )
+            }
+
+            is AppRoute.Home -> {
+                HomeScreen(
+                    rootStatus = rootStatus ?: RootStatus(granted = true, suBinary = "su"),
+                    distros = distroOverviews,
+                    isLoading = isLoadingHome,
+                    onRefresh = {
+                        scope.launch { refreshHomeDistros(forceSizeRefresh = true) }
+                    },
+                    onAddDistro = {
+                        route = AppRoute.Setup(canGoBack = true)
+                    },
+                    onSelectDistro = { selected ->
+                        route = AppRoute.DistroDetail(selected)
+                    }
+                )
+            }
+
+            is AppRoute.DistroDetail -> {
+                DistroDetailScreen(
+                    distro = current.distro,
+                    onBack = {
+                        route = AppRoute.Home
+                        scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+                    },
+                    onOpenChroot = { targetDistro ->
+                        val session = ChrootSessionManager.getOrCreateSessionForDistro(targetDistro)
+                        if (!session.isRunning.value && session.exitCode.value == null) {
+                            session.start()
+                        }
+                        route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
+                    },
+                    onDistroUpdated = { updated ->
+                        route = AppRoute.DistroDetail(updated)
+                    },
+                    onDistroDeleted = {
+                        scope.launch {
+                            refreshHomeDistros(forceSizeRefresh = false)
+                            route = AppRoute.Home
+                        }
+                    }
+                )
+            }
+
+            is AppRoute.Terminal -> {
+                TerminalScreen(
+                    distro = current.distro,
+                    initialSessionId = current.sessionId,
+                    onBack = {
+                        route = AppRoute.DistroDetail(current.distro)
+                    }
+                )
+            }
         }
 
-        is AppRoute.Terminal -> {
-            TerminalScreen(
-                distro = current.distro,
-                initialSessionId = current.sessionId,
-                onBack = {
-                    route = AppRoute.DistroDetail(current.distro)
-                }
-            )
-        }
+        ProcessingOverlay(
+            visible = shortcutBusyMessage != null,
+            message = shortcutBusyMessage.orEmpty()
+        )
     }
 }

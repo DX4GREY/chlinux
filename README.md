@@ -20,7 +20,7 @@ Created by **Dx4Grey**.
     - Kali Linux (Minimal ARM64)
     - Arch Linux ARM
     - Void Linux
-  - Import custom rootfs archives from local storage (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`) or a custom URL, with built-in native Zstandard (`zstd-jni`) and pure-Java XZ streaming piped into root `tar`.
+  - Import custom rootfs archives directly via the **Android Storage File Picker** (`Browse File from Storage`), a local path (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`), or a custom URL, with built-in native Zstandard (`zstd-jni`) and pure-Java XZ streaming piped into root `tar`.
   - Automatically configures DNS (`/etc/resolv.conf`), `/etc/hosts`, hostname, Android networking groups (`aid_inet`, `aid_net_raw`), and APT sandbox settings.
 
 - **Required 7-Partition Mount & Distro Management**
@@ -36,6 +36,8 @@ Created by **Dx4Grey**.
   - **Backup / Export Distro (`.tar.zst`):** One-tap compressed Zstandard backup to `/sdcard/Download/`, safely excluding virtual and bind mounts.
   - **Custom Login User (Non-Root):** Choose any Linux user from `/etc/passwd` or create a new non-root user directly from Distro Detail.
   - **Startup Script & Local IP:** Configure custom startup commands (e.g., `sshd`, `cron`) with optional auto-run on mount, plus live local IP display for SSH access.
+  - **Auto-Mount on Boot (Optional):** Per-distro toggle to automatically mount chroot partitions (and trigger startup scripts if enabled) when Android boots.
+  - **Pin Distro to Home Screen:** Create native Android launcher shortcuts for any distro that automatically mount partitions and open straight into its terminal.
   - Smart single **Mount / Unmount Partitions** toggle button plus individual per-partition switches, pre-launch mount verification, and safe unmount verification before deleting any distro.
 
 - **Native PTY Multi-Tab Terminal**
@@ -45,7 +47,8 @@ Created by **Dx4Grey**.
   - **Automatic tab close** when a shell exits (`exit` / `Ctrl+D` / notification `Exit`).
   - **Termux-style 7×2 Extra Keys bar** (swipeable 2nd page, long-press secondary keys, hold-to-repeat arrows & `PGUP`/`PGDN`).
   - **Interactive Text Selection** (long-press or menu `Select Text` with draggable teardrop handles and floating `Copy` / `Select All` / `Paste` action bar).
-  - **Auto-saved pinch-to-zoom** font size persistence.
+  - **Command Snippets / Quick Macros:** One-tap reusable terminal commands with custom creation, deletion, and optional auto-Enter execution.
+  - **Auto-saved pinch-to-zoom** font size persistence with full soft-wrap text reflow.
 
 - **Per-Session Foreground Notifications**
   - Each active chroot session creates its own persistent notification with quick actions:

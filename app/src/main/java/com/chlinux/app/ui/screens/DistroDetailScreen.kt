@@ -3,6 +3,7 @@ package com.chlinux.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AddToHomeScreen
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
@@ -75,6 +77,11 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
+import com.chlinux.app.MainActivity
+import com.chlinux.app.R
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.CustomMountStatusItem
 import com.chlinux.app.distro.DistroDetails
@@ -751,6 +758,41 @@ fun DistroDetailScreen(
                             )
                         }
 
+                        HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-mount on Boot",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Mount chroot partitions automatically when Android boots",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = currentDistro.autoMountOnBoot,
+                                enabled = !isBusy,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        val updated = ChrootManager.updateAutoMountOnBoot(
+                                            currentDistro,
+                                            enabled
+                                        )
+                                        currentDistro = updated
+                                        onDistroUpdated(updated)
+                                    }
+                                }
+                            )
+                        }
+
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = cs.surfaceVariant.copy(alpha = 0.6f),
@@ -840,6 +882,45 @@ fun DistroDetailScreen(
                             Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Backup Distro (.tar.zst)")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                if (!ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+                                    Toast.makeText(
+                                        context,
+                                        "Home screen shortcuts are not supported by your launcher",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    return@OutlinedButton
+                                }
+                                val launchIntent = Intent(context, MainActivity::class.java).apply {
+                                    action = MainActivity.ACTION_LAUNCH_DISTRO_SHORTCUT
+                                    putExtra(MainActivity.EXTRA_SHORTCUT_DISTRO_ID, currentDistro.id)
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                                }
+                                val shortcut = ShortcutInfoCompat.Builder(
+                                    context,
+                                    "chlinux_distro_${currentDistro.id}"
+                                )
+                                    .setShortLabel(currentDistro.name)
+                                    .setLongLabel("Open ${currentDistro.name}")
+                                    .setIcon(IconCompat.createWithResource(context, R.mipmap.ic_launcher))
+                                    .setIntent(launchIntent)
+                                    .build()
+                                val ok = ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+                                Toast.makeText(
+                                    context,
+                                    if (ok) "Pinned ${currentDistro.name} to home screen" else "Unable to pin shortcut",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            },
+                            enabled = !isBusy && (details?.rootfsExists != false),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.AddToHomeScreen, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Pin to Home Screen")
                         }
 
                         if ((details?.runningPids?.size ?: 0) > 0) {

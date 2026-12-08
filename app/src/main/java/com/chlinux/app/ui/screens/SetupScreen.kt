@@ -1,5 +1,8 @@
 package com.chlinux.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,6 +26,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
@@ -79,6 +83,31 @@ fun SetupScreen(
     var showCustomSourceDialog by remember { mutableStateOf(false) }
     var customSourceInput by remember { mutableStateOf("/sdcard/Download/") }
     var customSourceName by remember { mutableStateOf("Custom Linux") }
+    var pickedArchiveUri by remember { mutableStateOf<Uri?>(null) }
+    var pickedArchiveName by remember { mutableStateOf("") }
+
+    val filePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val resolvedName = ChrootManager.resolveDisplayNameFromUri(context, uri)
+            pickedArchiveUri = uri
+            pickedArchiveName = resolvedName
+            customSourceInput = resolvedName
+            if (customSourceName.isBlank() || customSourceName == "Custom Linux") {
+                customSourceName = resolvedName
+                    .removeSuffix(".tar.zst")
+                    .removeSuffix(".tar.xz")
+                    .removeSuffix(".tar.gz")
+                    .removeSuffix(".tar.bz2")
+                    .removeSuffix(".tgz")
+                    .removeSuffix(".txz")
+                    .removeSuffix(".tzst")
+                    .removeSuffix(".tar")
+                    .ifBlank { "Custom Linux" }
+            }
+        }
+    }
 
     var activeInstall by remember { mutableStateOf<InstallProgress?>(null) }
     var isInstalling by remember { mutableStateOf(false) }
@@ -185,6 +214,8 @@ fun SetupScreen(
                             .clickable {
                                 customSourceName = "Custom Linux"
                                 customSourceInput = "/sdcard/Download/"
+                                pickedArchiveUri = null
+                                pickedArchiveName = ""
                                 showCustomSourceDialog = true
                             }
                     ) {
@@ -305,15 +336,38 @@ fun SetupScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedButton(
+                        onClick = { filePickerLauncher.launch(arrayOf("*/*")) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.FolderOpen,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (pickedArchiveUri != null) {
+                                "Change File ($pickedArchiveName)"
+                            } else {
+                                "Browse File from Storage"
+                            },
+                            maxLines = 1
+                        )
+                    }
                     OutlinedTextField(
                         value = customSourceInput,
-                        onValueChange = { customSourceInput = it },
-                        label = { Text("File Path or URL (.tar.gz / .tar.xz / .tar.zst)") },
+                        onValueChange = {
+                            customSourceInput = it
+                            pickedArchiveUri = null
+                            pickedArchiveName = ""
+                        },
+                        label = { Text("Or enter File Path / URL") },
                         maxLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Example: /sdcard/Download/rootfs-arm64.tar.zst or https://.../rootfs.tar.xz",
+                        text = "Supports .tar.zst, .tar.xz, .tar.gz, .tar.bz2, .tar or direct URL.",
                         style = MaterialTheme.typography.labelSmall,
                         color = cs.onSurfaceVariant
                     )
@@ -322,23 +376,35 @@ fun SetupScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        val uri = pickedArchiveUri
+                        val uriFileName = pickedArchiveName
                         val src = customSourceInput
                         val name = customSourceName
                         showCustomSourceDialog = false
                         isInstalling = true
                         activeInstall = InstallProgress(
                             stage = "Starting Import",
-                            detail = src,
+                            detail = if (uri != null) uriFileName else src,
                             progress = null,
-                            logLines = listOf("-> Starting custom rootfs install: $src")
+                            logLines = listOf("-> Starting custom rootfs import: ${if (uri != null) uriFileName else src}")
                         )
                         scope.launch {
-                            val result = ChrootManager.installFromLocalOrCustomUrl(
-                                context = context,
-                                sourcePathOrUrl = src,
-                                customName = name,
-                                onProgress = { prog -> activeInstall = prog }
-                            )
+                            val result = if (uri != null) {
+                                ChrootManager.installFromContentUri(
+                                    context = context,
+                                    uri = uri,
+                                    fileNameHint = uriFileName,
+                                    customName = name,
+                                    onProgress = { prog -> activeInstall = prog }
+                                )
+                            } else {
+                                ChrootManager.installFromLocalOrCustomUrl(
+                                    context = context,
+                                    sourcePathOrUrl = src,
+                                    customName = name,
+                                    onProgress = { prog -> activeInstall = prog }
+                                )
+                            }
                             isInstalling = false
                             if (result != null) {
                                 onInstallComplete(result)

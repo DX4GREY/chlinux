@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -42,27 +43,34 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -90,10 +98,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.service.ChrootTerminalService
 import com.chlinux.app.terminal.ChrootSessionManager
+import com.chlinux.app.terminal.CommandSnippet
 import com.chlinux.app.terminal.PtySession
 import com.chlinux.app.terminal.TerminalCanvasView
 import com.chlinux.app.terminal.TerminalColors
 import com.chlinux.app.terminal.TerminalPrefs
+import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -125,6 +135,13 @@ fun TerminalScreen(
     var showTabGrid by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var isSelecting by remember { mutableStateOf(false) }
+
+    var snippets by remember { mutableStateOf(TerminalPrefs.getSnippets(context)) }
+    var showSnippetsDialog by remember { mutableStateOf(false) }
+    var showAddSnippetDialog by remember { mutableStateOf(false) }
+    var newSnippetTitle by remember { mutableStateOf("") }
+    var newSnippetCommand by remember { mutableStateOf("") }
+    var newSnippetRunImmediately by remember { mutableStateOf(true) }
 
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
@@ -254,6 +271,19 @@ fun TerminalScreen(
                         }
                     }
 
+                    // Quick Command Snippets / Macros button
+                    IconButton(
+                        onClick = { showSnippetsDialog = true },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Code,
+                            contentDescription = "Command Snippets",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
                     // Classic Chrome Android numbered tab switcher square [ N ]
                     Box(
                         modifier = Modifier
@@ -312,6 +342,14 @@ fun TerminalScreen(
                                     }
                                 )
                             }
+                            DropdownMenuItem(
+                                text = { Text("Command Snippets") },
+                                leadingIcon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showSnippetsDialog = true
+                                }
+                            )
                             DropdownMenuItem(
                                 text = { Text("Select Text") },
                                 leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
@@ -535,6 +573,225 @@ fun TerminalScreen(
                 }
             }
         }
+    }
+
+    // Command Snippets / Quick Macros Dialog
+    if (showSnippetsDialog) {
+        AlertDialog(
+            onDismissRequest = { showSnippetsDialog = false },
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Command Snippets")
+                    TextButton(
+                        onClick = {
+                            newSnippetTitle = ""
+                            newSnippetCommand = ""
+                            newSnippetRunImmediately = true
+                            showAddSnippetDialog = true
+                        }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("New")
+                    }
+                }
+            },
+            text = {
+                if (snippets.isEmpty()) {
+                    Text(
+                        text = "No command snippets saved yet. Tap \"New\" to save a reusable command.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        snippets.forEach { snippet ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = cs.surfaceVariant.copy(alpha = 0.65f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable {
+                                        val payload = if (snippet.runImmediately) {
+                                            "${snippet.command}\r"
+                                        } else {
+                                            snippet.command
+                                        }
+                                        activeSession?.writeText(payload)
+                                        showSnippetsDialog = false
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = snippet.title,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (snippet.runImmediately) {
+                                                    cs.primaryContainer
+                                                } else {
+                                                    cs.secondaryContainer
+                                                }
+                                            ) {
+                                                Text(
+                                                    text = if (snippet.runImmediately) "RUN" else "TYPE",
+                                                    color = if (snippet.runImmediately) {
+                                                        cs.onPrimaryContainer
+                                                    } else {
+                                                        cs.onSecondaryContainer
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontSize = 9.sp,
+                                                    fontFamily = FontFamily.Monospace,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = snippet.command,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = cs.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val updated = snippets.filterNot { it.id == snippet.id }
+                                            snippets = updated
+                                            TerminalPrefs.saveSnippets(context, updated)
+                                        },
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete snippet",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSnippetsDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    // Add Command Snippet Dialog
+    if (showAddSnippetDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddSnippetDialog = false },
+            title = { Text("New Command Snippet") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newSnippetTitle,
+                        onValueChange = { newSnippetTitle = it },
+                        label = { Text("Title (e.g. Start SSH)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newSnippetCommand,
+                        onValueChange = { newSnippetCommand = it },
+                        label = { Text("Command") },
+                        placeholder = { Text("service ssh start") },
+                        minLines = 2,
+                        maxLines = 4,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Run immediately",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Append Enter automatically when tapped",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = newSnippetRunImmediately,
+                            onCheckedChange = { newSnippetRunImmediately = it }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val title = newSnippetTitle.trim()
+                        val cmd = newSnippetCommand.trim()
+                        if (title.isNotEmpty() && cmd.isNotEmpty()) {
+                            val updated = snippets + CommandSnippet(
+                                id = UUID.randomUUID().toString(),
+                                title = title,
+                                command = cmd,
+                                runImmediately = newSnippetRunImmediately
+                            )
+                            snippets = updated
+                            TerminalPrefs.saveSnippets(context, updated)
+                            showAddSnippetDialog = false
+                        }
+                    },
+                    enabled = newSnippetTitle.isNotBlank() && newSnippetCommand.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddSnippetDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

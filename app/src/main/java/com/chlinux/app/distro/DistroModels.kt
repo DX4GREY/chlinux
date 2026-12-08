@@ -54,7 +54,8 @@ data class InstalledDistro(
     val installedAt: Long = System.currentTimeMillis(),
     val customMounts: List<CustomMount> = emptyList(),
     val startupScript: String = "",
-    val autoRunStartupOnMount: Boolean = false
+    val autoRunStartupOnMount: Boolean = false,
+    val autoMountOnBoot: Boolean = false
 )
 
 enum class MountPartition(

@@ -1,6 +1,8 @@
 package com.chlinux.app.distro
 
 import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
 import com.chlinux.app.root.RootManager
 import com.github.luben.zstd.ZstdInputStream
 import com.github.luben.zstd.ZstdOutputStream
@@ -81,7 +83,8 @@ object ChrootManager {
                         installedAt = obj.optLong("installedAt", System.currentTimeMillis()),
                         customMounts = customMounts,
                         startupScript = obj.optString("startupScript", ""),
-                        autoRunStartupOnMount = obj.optBoolean("autoRunStartupOnMount", false)
+                        autoRunStartupOnMount = obj.optBoolean("autoRunStartupOnMount", false),
+                        autoMountOnBoot = obj.optBoolean("autoMountOnBoot", false)
                     )
                 )
             }
@@ -126,6 +129,7 @@ object ChrootManager {
                 put("customMounts", cmArr)
                 put("startupScript", d.startupScript)
                 put("autoRunStartupOnMount", d.autoRunStartupOnMount)
+                put("autoMountOnBoot", d.autoMountOnBoot)
             }
             arr.put(obj)
         }
@@ -802,6 +806,13 @@ EOF
         )
     }
 
+    suspend fun updateAutoMountOnBoot(
+        distro: InstalledDistro,
+        enabled: Boolean
+    ): InstalledDistro {
+        return updateDistroRecord(distro.copy(autoMountOnBoot = enabled))
+    }
+
     suspend fun runStartupScript(distro: InstalledDistro): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             if (distro.startupScript.isBlank()) {
@@ -1093,6 +1104,147 @@ EOF
             archiveFile.delete()
             installed
         } catch (t: Throwable) {
+            emit(
+                "Installation Failed",
+                t.message ?: t::class.java.simpleName,
+                null,
+                "!! ERROR: ${t.message ?: t::class.java.simpleName}",
+                error = true
+            )
+            null
+        }
+    }
+
+    fun resolveDisplayNameFromUri(context: Context, uri: Uri): String {
+        var name: String? = null
+        try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) name = cursor.getString(idx)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+        return name?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "rootfs.tar.gz"
+    }
+
+    suspend fun installFromContentUri(
+        context: Context,
+        uri: Uri,
+        fileNameHint: String,
+        customName: String,
+        onProgress: (InstallProgress) -> Unit
+    ): InstalledDistro? = withContext(Dispatchers.IO) {
+        val logs = mutableListOf<String>()
+        fun emit(
+            stage: String,
+            detail: String,
+            progress: Float?,
+            log: String? = null,
+            complete: Boolean = false,
+            error: Boolean = false,
+            distro: InstalledDistro? = null
+        ) {
+            if (log != null) logs.add(log)
+            onProgress(
+                InstallProgress(
+                    stage = stage,
+                    detail = detail,
+                    progress = progress,
+                    logLines = logs.toList(),
+                    isComplete = complete,
+                    isError = error,
+                    installedDistro = distro
+                )
+            )
+        }
+
+        var tempArchive: File? = null
+        try {
+            ensureBaseDir()
+            val fileName = fileNameHint.trim().ifBlank { resolveDisplayNameFromUri(context, uri) }
+            val existing = loadInstalledDistros()
+            val displayName = customName.trim().ifBlank {
+                fileName
+                    .removeSuffix(".tar.zst")
+                    .removeSuffix(".tar.xz")
+                    .removeSuffix(".tar.gz")
+                    .removeSuffix(".tar.bz2")
+                    .removeSuffix(".tgz")
+                    .removeSuffix(".txz")
+                    .removeSuffix(".tzst")
+                    .removeSuffix(".tar")
+                    .ifBlank { "Custom Linux" }
+            }
+            val id = generateUniqueId(displayName, existing)
+            val rootfsPath = "$BASE_DIR/$id"
+
+            var totalBytes = -1L
+            try {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val idx = c.getColumnIndex(OpenableColumns.SIZE)
+                        if (idx >= 0 && !c.isNull(idx)) totalBytes = c.getLong(idx)
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+
+            val cacheDir = File(context.cacheDir, "chlinux_dl").apply { mkdirs() }
+            val destFile = File(cacheDir, fileName)
+            tempArchive = destFile
+
+            emit("Reading Selected Archive", fileName, 0f, "-> Copying picked archive: $fileName")
+            val inputStream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Cannot open selected file")
+
+            var copied = 0L
+            var lastEmit = 0L
+            BufferedInputStream(inputStream, 65536).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        output.write(buf, 0, n)
+                        copied += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmit >= 150L) {
+                            lastEmit = now
+                            val frac = if (totalBytes > 0L) (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+                            val detail = if (totalBytes > 0L) {
+                                "${formatBytes(copied)} / ${formatBytes(totalBytes)}"
+                            } else {
+                                "${formatBytes(copied)} copied"
+                            }
+                            emit("Reading Selected Archive", detail, frac)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            emit("Reading Selected Archive", "Ready (${formatBytes(destFile.length())})", 1f, "-> Copied ${formatBytes(destFile.length())}")
+
+            val installed = extractAndBootstrap(
+                archiveFile = destFile,
+                id = id,
+                displayName = displayName,
+                distroType = "custom",
+                version = "Custom ARM64",
+                rootfsPath = rootfsPath,
+                defaultShell = "/bin/bash",
+                packageManager = "unknown",
+                badgeText = "CUS",
+                accentColorHex = 0xFF10B981,
+                emit = ::emit
+            )
+            destFile.delete()
+            installed
+        } catch (t: Throwable) {
+            tempArchive?.delete()
             emit(
                 "Installation Failed",
                 t.message ?: t::class.java.simpleName,
