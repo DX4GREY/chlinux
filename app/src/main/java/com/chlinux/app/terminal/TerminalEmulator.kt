@@ -358,6 +358,9 @@ class TerminalEmulator(
                     }
                     2 -> {
                         activeBuffer.clearAll(currentFg, currentBg)
+                        if (!usingAltScreen) {
+                            activeBuffer.clearScrollback()
+                        }
                     }
                     3 -> {
                         activeBuffer.clearAll(currentFg, currentBg)
@@ -574,6 +577,7 @@ class TerminalEmulator(
     private fun reset() {
         usingAltScreen = false
         mainBuffer.clearAll()
+        mainBuffer.clearScrollback()
         altBuffer.clearAll()
         cursorRow = 0
         cursorCol = 0
