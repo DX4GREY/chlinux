@@ -370,3 +370,19 @@ Java_com_chlinux_app_jni_NativePty_closeFd(
         close(fd);
     }
 }
+
+JNIEXPORT jstring JNICALL
+Java_com_chlinux_app_jni_NativePty_getPtsName(
+    JNIEnv *env,
+    jclass clazz,
+    jint fd
+) {
+    (void)clazz;
+    if (fd < 0) return NULL;
+    char devname[128];
+    memset(devname, 0, sizeof(devname));
+    if (ptsname_r(fd, devname, sizeof(devname)) != 0) {
+        return NULL;
+    }
+    return (*env)->NewStringUTF(env, devname);
+}

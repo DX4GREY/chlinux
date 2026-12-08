@@ -53,4 +53,7 @@ object NativePty {
 
     @JvmStatic
     external fun closeFd(fd: Int)
+
+    @JvmStatic
+    external fun getPtsName(fd: Int): String?
 }
