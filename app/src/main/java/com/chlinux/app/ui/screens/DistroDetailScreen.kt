@@ -1,5 +1,11 @@
 package com.chlinux.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,9 +22,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FolderShared
+import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
@@ -34,6 +47,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,13 +70,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chlinux.app.distro.ChrootManager
+import com.chlinux.app.distro.CustomMountStatusItem
 import com.chlinux.app.distro.DistroDetails
 import com.chlinux.app.distro.InstalledDistro
+import com.chlinux.app.distro.MountPartition
 import com.chlinux.app.distro.MountStatusItem
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.ui.components.ProcessingOverlay
@@ -77,6 +94,7 @@ fun DistroDetailScreen(
     onDistroUpdated: (InstalledDistro) -> Unit,
     onDistroDeleted: () -> Unit
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val scrollState = rememberScrollState()
     val cs = MaterialTheme.colorScheme
@@ -91,10 +109,25 @@ fun DistroDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showMountRequiredDialog by remember { mutableStateOf(false) }
     var missingMountLabels by remember { mutableStateOf<List<String>>(emptyList()) }
+
     var showDnsDialog by remember { mutableStateOf(false) }
     var dnsInput by remember { mutableStateOf("8.8.8.8, 1.1.1.1") }
+
     var showShellDialog by remember { mutableStateOf(false) }
     var shellInput by remember { mutableStateOf(distro.defaultShell) }
+
+    var showUserDialog by remember { mutableStateOf(false) }
+    var userInput by remember { mutableStateOf(distro.defaultUser) }
+    var showCreateUserForm by remember { mutableStateOf(false) }
+    var newUserName by remember { mutableStateOf("") }
+    var newUserPassword by remember { mutableStateOf("") }
+
+    var showAddCustomMountDialog by remember { mutableStateOf(false) }
+    var customHostPath by remember { mutableStateOf("/data/local/tmp") }
+    var customTargetPath by remember { mutableStateOf("/mnt/tmp") }
+
+    var showStartupDialog by remember { mutableStateOf(false) }
+    var startupScriptInput by remember { mutableStateOf(distro.startupScript) }
 
     suspend fun reloadFast(refreshSizeAsync: Boolean = false) {
         isRefreshing = true
@@ -185,402 +218,677 @@ fun DistroDetailScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            if (statusBanner != null) {
-                val (ok, msg) = statusBanner!!
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (ok) cs.secondaryContainer else cs.errorContainer
-                    )
-                ) {
-                    Text(
-                        text = msg,
-                        color = if (ok) cs.onSecondaryContainer else cs.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-
-            // Hero Card + Open Chroot CTA
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = cs.primaryContainer,
-                            modifier = Modifier.size(52.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = currentDistro.badgeText,
-                                    color = cs.onPrimaryContainer,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(14.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = details?.osReleasePretty ?: currentDistro.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            val mountCount = details?.mountedCount ?: 0
-                            val totalMounts = details?.totalMounts ?: 6
-                            val isMountedAll = details?.isFullyMounted == true
-                            Text(
-                                text = if (isMountedAll) {
-                                    "Ready • All partitions mounted ($mountCount/$totalMounts)"
-                                } else {
-                                    "Partitions mounted: $mountCount/$totalMounts"
-                                },
-                                color = if (isMountedAll) cs.primary else cs.onSurfaceVariant,
-                                style = MaterialTheme.typography.bodySmall,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                if (statusBanner != null) {
+                    val (ok, msg) = statusBanner!!
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (ok) cs.secondaryContainer else cs.errorContainer
+                        )
+                    ) {
+                        Text(
+                            text = msg,
+                            color = if (ok) cs.onSecondaryContainer else cs.onErrorContainer,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(12.dp)
+                        )
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                isBusy = true
-                                busyMessage = "Checking mount status..."
-                                val statuses = ChrootManager.getMountStatuses(currentDistro)
-                                val missing = statuses.filterNot { it.isMounted }
-                                isBusy = false
-                                busyMessage = ""
-                                if (missing.isEmpty()) {
-                                    statusBanner = null
-                                    onOpenChroot(currentDistro)
-                                } else {
-                                    missingMountLabels = missing.map { it.partition.displayLabel }
-                                    reloadFast(refreshSizeAsync = false)
-                                    showMountRequiredDialog = true
+                // Hero Card + Open Chroot CTA
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = cs.primaryContainer,
+                                modifier = Modifier.size(52.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = currentDistro.badgeText,
+                                        color = cs.onPrimaryContainer,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = FontFamily.Monospace
+                                    )
                                 }
                             }
-                        },
-                        enabled = !isBusy && (details?.rootfsExists != false),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Terminal,
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Open Chroot", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            // Storage & System Info Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Storage,
-                            contentDescription = null,
-                            tint = cs.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Storage & System Info",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-
-                    InfoRow(
-                        label = "RootFS Size",
-                        value = details?.rootfsSizeFormatted ?: "Calculating...",
-                        showLoadingSpinner = (details == null || details?.rootfsSizeFormatted == "Calculating...")
-                    )
-                    InfoRow(label = "Architecture", value = currentDistro.arch)
-                    InfoRow(label = "Package Manager", value = currentDistro.packageManager.uppercase())
-                    InfoRow(
-                        label = "Default Shell",
-                        value = details?.detectedShell ?: currentDistro.defaultShell,
-                        trailingAction = {
-                            IconButton(
-                                onClick = {
-                                    shellInput = currentDistro.defaultShell
-                                    showShellDialog = true
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Edit,
-                                    contentDescription = "Edit Shell",
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(16.dp)
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = details?.osReleasePretty ?: currentDistro.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val mountCount = details?.mountedCount ?: 0
+                                val totalMounts = details?.totalMounts ?: MountPartition.mountOrder.size
+                                val isMountedAll = details?.isFullyMounted == true
+                                Text(
+                                    text = if (isMountedAll) {
+                                        "Ready • All partitions mounted ($mountCount/$totalMounts)"
+                                    } else {
+                                        "Partitions mounted: $mountCount/$totalMounts"
+                                    },
+                                    color = if (isMountedAll) cs.primary else cs.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
                         }
-                    )
-                    InfoRow(
-                        label = "DNS (/etc/resolv.conf)",
-                        value = details?.dnsServers?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Not configured",
-                        trailingAction = {
-                            IconButton(
-                                onClick = {
-                                    dnsInput = details?.dnsServers?.joinToString(", ").orEmpty().ifBlank { "8.8.8.8, 1.1.1.1" }
-                                    showDnsDialog = true
-                                },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Edit,
-                                    contentDescription = "Edit DNS",
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
-                    )
-                    InfoRow(
-                        label = "Active Chroot Processes",
-                        value = "${details?.runningPids?.size ?: 0} PID"
-                    )
 
-                    if (details != null && details!!.dataPartitionTotal != "0 B") {
-                        HorizontalDivider()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        Spacer(modifier = Modifier.height(16.dp))
+
+                        Button(
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    busyMessage = "Checking mount status..."
+                                    val statuses = ChrootManager.getMountStatuses(currentDistro)
+                                    val missing = statuses.filterNot { it.isMounted }
+                                    isBusy = false
+                                    busyMessage = ""
+                                    if (missing.isEmpty()) {
+                                        statusBanner = null
+                                        onOpenChroot(currentDistro)
+                                    } else {
+                                        missingMountLabels = missing.map { it.partition.displayLabel }
+                                        reloadFast(refreshSizeAsync = false)
+                                        showMountRequiredDialog = true
+                                    }
+                                }
+                            },
+                            enabled = !isBusy && (details?.rootfsExists != false),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
                         ) {
-                            Text(
-                                text = "/data Partition",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant
+                            Icon(
+                                imageVector = Icons.Rounded.Terminal,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
                             )
-                            Text(
-                                text = "${details!!.dataPartitionFree} free of ${details!!.dataPartitionTotal}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Open Chroot", fontWeight = FontWeight.SemiBold)
                         }
-                        LinearProgressIndicator(
-                            progress = { details!!.dataPartitionUsageFraction },
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
-            }
 
-            // Mounting Partitions Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                // Storage & System Info Card
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
-                                imageVector = Icons.Rounded.Dns,
+                                imageVector = Icons.Rounded.Storage,
                                 contentDescription = null,
                                 tint = cs.primary,
                                 modifier = Modifier.size(20.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Mount Partitions",
+                                text = "Storage & System Info",
                                 style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold
                             )
                         }
 
-                        val count = details?.mountedCount ?: 0
-                        val total = details?.totalMounts ?: 6
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (count == total) cs.primaryContainer else cs.surfaceVariant
-                        ) {
-                            Text(
-                                text = "$count/$total MOUNTED",
-                                color = if (count == total) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                        InfoRow(
+                            label = "RootFS Size",
+                            value = details?.rootfsSizeFormatted ?: "Calculating...",
+                            showLoadingSpinner = (details == null || details?.rootfsSizeFormatted == "Calculating...")
+                        )
+                        InfoRow(label = "Architecture", value = currentDistro.arch)
+                        InfoRow(label = "Package Manager", value = currentDistro.packageManager.uppercase())
+                        InfoRow(
+                            label = "Login User",
+                            value = currentDistro.defaultUser,
+                            trailingAction = {
+                                IconButton(
+                                    onClick = {
+                                        userInput = currentDistro.defaultUser
+                                        showCreateUserForm = false
+                                        newUserName = ""
+                                        newUserPassword = ""
+                                        showUserDialog = true
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit Login User",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        )
+                        InfoRow(
+                            label = "Default Shell",
+                            value = details?.detectedShell ?: currentDistro.defaultShell,
+                            trailingAction = {
+                                IconButton(
+                                    onClick = {
+                                        shellInput = currentDistro.defaultShell
+                                        showShellDialog = true
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit Shell",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        )
+                        InfoRow(
+                            label = "DNS (/etc/resolv.conf)",
+                            value = details?.dnsServers?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: "Not configured",
+                            trailingAction = {
+                                IconButton(
+                                    onClick = {
+                                        dnsInput = details?.dnsServers?.joinToString(", ").orEmpty().ifBlank { "8.8.8.8, 1.1.1.1" }
+                                        showDnsDialog = true
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Edit,
+                                        contentDescription = "Edit DNS",
+                                        tint = cs.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        )
+                        InfoRow(
+                            label = "Active Chroot Processes",
+                            value = "${details?.runningPids?.size ?: 0} PID"
+                        )
+
+                        if (details != null && details!!.dataPartitionTotal != "0 B") {
+                            HorizontalDivider()
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "/data Partition",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${details!!.dataPartitionFree} free of ${details!!.dataPartitionTotal}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { details!!.dataPartitionUsageFraction },
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
+                }
 
-                    // Single smart Mount / Unmount toggle button based on live mount status
-                    val isFullyMounted = details?.isFullyMounted == true
-                    if (isFullyMounted) {
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    isBusy = true
-                                    busyMessage = "Unmounting all partitions..."
-                                    ChrootSessionManager.closeSessionsForDistro(currentDistro.id)
-                                    statusBanner = ChrootManager.unmountAll(currentDistro, killProcessesFirst = true)
-                                    reloadFast(refreshSizeAsync = false)
-                                    isBusy = false
-                                    busyMessage = ""
-                                }
-                            },
-                            enabled = !isBusy && !isRefreshing,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
+                // Required Mount Partitions Card (7/7 including /dev/shm tmpfs)
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Unmount Partitions", fontWeight = FontWeight.SemiBold)
-                        }
-                    } else {
-                        FilledTonalButton(
-                            onClick = {
-                                scope.launch {
-                                    isBusy = true
-                                    busyMessage = "Mounting all partitions..."
-                                    statusBanner = ChrootManager.mountAll(currentDistro)
-                                    reloadFast(refreshSizeAsync = false)
-                                    isBusy = false
-                                    busyMessage = ""
-                                }
-                            },
-                            enabled = !isBusy && !isRefreshing,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                        ) {
-                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Mount Partitions", fontWeight = FontWeight.SemiBold)
-                        }
-                    }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Dns,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Mount Partitions",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
 
-                    HorizontalDivider()
-
-                    val mountItems = details?.mounts.orEmpty()
-                    if (mountItems.isEmpty() && isRefreshing) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 16.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(24.dp),
-                                strokeWidth = 2.dp
-                            )
+                            val count = details?.mountedCount ?: 0
+                            val total = details?.totalMounts ?: MountPartition.mountOrder.size
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (count == total) cs.primaryContainer else cs.surfaceVariant
+                            ) {
+                                Text(
+                                    text = "$count/$total MOUNTED",
+                                    color = if (count == total) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
                         }
-                    } else {
-                        mountItems.forEachIndexed { idx, mountItem ->
-                            MountPartitionRow(
-                                item = mountItem,
-                                enabled = !isBusy,
-                                onToggle = { shouldMount ->
+
+                        // Single smart Mount / Unmount toggle button
+                        val isFullyMounted = details?.isFullyMounted == true
+                        if (isFullyMounted) {
+                            OutlinedButton(
+                                onClick = {
                                     scope.launch {
                                         isBusy = true
-                                        busyMessage = if (shouldMount) {
-                                            "Mounting ${mountItem.partition.displayLabel}..."
-                                        } else {
-                                            "Unmounting ${mountItem.partition.displayLabel}..."
-                                        }
-                                        statusBanner = if (shouldMount) {
-                                            ChrootManager.mountPartition(currentDistro, mountItem.partition)
-                                        } else {
-                                            ChrootManager.unmountPartition(currentDistro, mountItem.partition)
-                                        }
+                                        busyMessage = "Unmounting all partitions..."
+                                        ChrootSessionManager.closeSessionsForDistro(currentDistro.id)
+                                        statusBanner = ChrootManager.unmountAll(currentDistro, killProcessesFirst = true)
                                         reloadFast(refreshSizeAsync = false)
                                         isBusy = false
                                         busyMessage = ""
                                     }
+                                },
+                                enabled = !isBusy && !isRefreshing,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                            ) {
+                                Icon(Icons.Rounded.PowerSettingsNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Unmount Partitions", fontWeight = FontWeight.SemiBold)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Mounting all partitions..."
+                                        statusBanner = ChrootManager.mountAll(currentDistro)
+                                        reloadFast(refreshSizeAsync = false)
+                                        isBusy = false
+                                        busyMessage = ""
+                                    }
+                                },
+                                enabled = !isBusy && !isRefreshing,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Mount Partitions", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        HorizontalDivider()
+
+                        val mountItems = details?.mounts.orEmpty()
+                        if (mountItems.isEmpty() && isRefreshing) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(24.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                        } else {
+                            mountItems.forEachIndexed { idx, mountItem ->
+                                MountPartitionRow(
+                                    item = mountItem,
+                                    enabled = !isBusy,
+                                    onToggle = { shouldMount ->
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = if (shouldMount) {
+                                                "Mounting ${mountItem.partition.displayLabel}..."
+                                            } else {
+                                                "Unmounting ${mountItem.partition.displayLabel}..."
+                                            }
+                                            statusBanner = if (shouldMount) {
+                                                ChrootManager.mountPartition(currentDistro, mountItem.partition)
+                                            } else {
+                                                ChrootManager.unmountPartition(currentDistro, mountItem.partition)
+                                            }
+                                            reloadFast(refreshSizeAsync = false)
+                                            isBusy = false
+                                            busyMessage = ""
+                                        }
+                                    }
+                                )
+                                if (idx < mountItems.lastIndex) {
+                                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
                                 }
-                            )
-                            if (idx < mountItems.lastIndex) {
-                                HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
                             }
                         }
                     }
                 }
-            }
 
-            // Management Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = "Distro Management",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                // Custom Bind Mounts Card
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.FolderShared,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Custom Bind Mounts",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    customHostPath = "/data/local/tmp"
+                                    customTargetPath = "/mnt/tmp"
+                                    showAddCustomMountDialog = true
+                                },
+                                enabled = !isBusy
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        }
 
-                    if ((details?.runningPids?.size ?: 0) > 0) {
-                        OutlinedButton(
+                        val customList = details?.customMounts.orEmpty()
+                        if (customList.isEmpty()) {
+                            Text(
+                                text = "No custom bind mounts configured. Add extra host paths such as USB OTG or /data/local/tmp.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        } else {
+                            customList.forEachIndexed { idx, cmItem ->
+                                CustomMountRow(
+                                    item = cmItem,
+                                    enabled = !isBusy,
+                                    onToggle = { shouldMount ->
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = if (shouldMount) {
+                                                "Mounting ${cmItem.mount.displayTarget}..."
+                                            } else {
+                                                "Unmounting ${cmItem.mount.displayTarget}..."
+                                            }
+                                            statusBanner = if (shouldMount) {
+                                                ChrootManager.mountCustomMount(currentDistro, cmItem.mount)
+                                            } else {
+                                                ChrootManager.unmountCustomMount(currentDistro, cmItem.mount)
+                                            }
+                                            reloadFast(refreshSizeAsync = false)
+                                            isBusy = false
+                                            busyMessage = ""
+                                        }
+                                    },
+                                    onRemove = {
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = "Removing ${cmItem.mount.displayTarget}..."
+                                            val (updated, res) = ChrootManager.removeCustomMount(currentDistro, cmItem.mount)
+                                            currentDistro = updated
+                                            onDistroUpdated(updated)
+                                            statusBanner = res
+                                            reloadFast(refreshSizeAsync = false)
+                                            isBusy = false
+                                            busyMessage = ""
+                                        }
+                                    }
+                                )
+                                if (idx < customList.lastIndex) {
+                                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Startup Script & Network (SSH) Card
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Code,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Startup Script & Network",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        val localIp = details?.localIpAddress ?: "Checking..."
+                        InfoRow(
+                            label = "Local IP (SSH)",
+                            value = localIp,
+                            trailingAction = if (localIp != "Offline" && localIp != "Checking...") {
+                                {
+                                    IconButton(
+                                        onClick = {
+                                            val sshCmd = "ssh ${currentDistro.defaultUser}@$localIp"
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("ChLinux SSH", sshCmd))
+                                            Toast.makeText(context, "Copied: $sshCmd", Toast.LENGTH_SHORT).show()
+                                        },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.ContentCopy,
+                                            contentDescription = "Copy SSH command",
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                }
+                            } else null
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Auto-run on Mount",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "Run startup commands automatically after mounting",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = currentDistro.autoRunStartupOnMount,
+                                enabled = !isBusy,
+                                onCheckedChange = { enabled ->
+                                    scope.launch {
+                                        val updated = ChrootManager.updateStartupConfig(
+                                            currentDistro,
+                                            currentDistro.startupScript,
+                                            enabled
+                                        )
+                                        currentDistro = updated
+                                        onDistroUpdated(updated)
+                                    }
+                                }
+                            )
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = cs.surfaceVariant.copy(alpha = 0.6f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    startupScriptInput = currentDistro.startupScript
+                                    showStartupDialog = true
+                                }
+                        ) {
+                            Text(
+                                text = currentDistro.startupScript.ifBlank { "# No startup script configured (tap to edit)" },
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = if (currentDistro.startupScript.isBlank()) cs.onSurfaceVariant else cs.onSurface,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    startupScriptInput = currentDistro.startupScript
+                                    showStartupDialog = true
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Edit Script")
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Running startup script..."
+                                        statusBanner = ChrootManager.runStartupScript(currentDistro)
+                                        reloadFast(refreshSizeAsync = false)
+                                        isBusy = false
+                                        busyMessage = ""
+                                    }
+                                },
+                                enabled = !isBusy && currentDistro.startupScript.isNotBlank() && (details?.isFullyMounted == true),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Run Now")
+                            }
+                        }
+                    }
+                }
+
+                // Management & Backup Card
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Distro Management",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        FilledTonalButton(
                             onClick = {
                                 scope.launch {
                                     isBusy = true
-                                    busyMessage = "Stopping chroot processes..."
-                                    ChrootSessionManager.closeSessionsForDistro(currentDistro.id)
-                                    val killed = ChrootManager.killChrootProcesses(currentDistro)
-                                    statusBanner = true to "Stopped $killed process(es) inside ${currentDistro.name}"
-                                    reloadFast(refreshSizeAsync = false)
+                                    busyMessage = "Preparing .tar.zst backup..."
+                                    statusBanner = ChrootManager.backupDistroToZst(currentDistro) { prog ->
+                                        busyMessage = prog
+                                    }
                                     isBusy = false
                                     busyMessage = ""
                                 }
                             },
-                            enabled = !isBusy,
+                            enabled = !isBusy && (details?.rootfsExists != false),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Rounded.StopCircle, contentDescription = null)
+                            Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Stop All Chroot Processes")
+                            Text("Backup Distro (.tar.zst)")
+                        }
+
+                        if ((details?.runningPids?.size ?: 0) > 0) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Stopping chroot processes..."
+                                        ChrootSessionManager.closeSessionsForDistro(currentDistro.id)
+                                        val killed = ChrootManager.killChrootProcesses(currentDistro)
+                                        statusBanner = true to "Stopped $killed process(es) inside ${currentDistro.name}"
+                                        reloadFast(refreshSizeAsync = false)
+                                        isBusy = false
+                                        busyMessage = ""
+                                    }
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.StopCircle, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Stop All Chroot Processes")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = { showDeleteConfirm = true },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error)
+                        ) {
+                            Icon(Icons.Rounded.DeleteForever, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Delete Distro")
                         }
                     }
-
-                    OutlinedButton(
-                        onClick = { showDeleteConfirm = true },
-                        enabled = !isBusy,
-                        modifier = Modifier.fillMaxWidth(),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error)
-                    ) {
-                        Icon(Icons.Rounded.DeleteForever, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Delete Distro")
-                    }
                 }
+
+                Spacer(modifier = Modifier.height(16.dp))
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-        }
-
-        ProcessingOverlay(
-            visible = isBusy,
-            message = busyMessage
-        )
+            ProcessingOverlay(
+                visible = isBusy,
+                message = busyMessage
+            )
         }
     }
 
+    // Mount Required Dialog
     if (showMountRequiredDialog) {
         AlertDialog(
             onDismissRequest = { showMountRequiredDialog = false },
@@ -625,13 +933,258 @@ fun DistroDetailScreen(
         )
     }
 
+    // Login User Dialog (select existing or create non-root user)
+    if (showUserDialog) {
+        val availableUsers = details?.availableUsers.orEmpty().ifEmpty { listOf("root") }
+        AlertDialog(
+            onDismissRequest = { showUserDialog = false },
+            title = { Text("Login User") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Select the default Linux user for chroot terminal sessions.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableUsers.forEach { u ->
+                            FilterChip(
+                                selected = userInput == u,
+                                onClick = { userInput = u },
+                                label = { Text(u, fontFamily = FontFamily.Monospace) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = userInput,
+                        onValueChange = { userInput = it },
+                        label = { Text("Username") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    HorizontalDivider()
+
+                    if (!showCreateUserForm) {
+                        TextButton(
+                            onClick = { showCreateUserForm = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Create New Non-Root User")
+                        }
+                    } else {
+                        OutlinedTextField(
+                            value = newUserName,
+                            onValueChange = { newUserName = it },
+                            label = { Text("New Username (e.g. ubuntu)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = newUserPassword,
+                            onValueChange = { newUserPassword = it },
+                            label = { Text("Password (optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val uName = newUserName.trim()
+                                val uPass = newUserPassword
+                                showUserDialog = false
+                                scope.launch {
+                                    isBusy = true
+                                    busyMessage = "Creating user '$uName'..."
+                                    val (ok, msg) = ChrootManager.createLinuxUser(currentDistro, uName, uPass)
+                                    if (ok) {
+                                        val updated = ChrootManager.updateDistroUser(currentDistro, uName)
+                                        currentDistro = updated
+                                        onDistroUpdated(updated)
+                                    }
+                                    statusBanner = ok to msg
+                                    reloadFast(refreshSizeAsync = false)
+                                    isBusy = false
+                                    busyMessage = ""
+                                }
+                            },
+                            enabled = newUserName.isNotBlank(),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Create & Set as Login User")
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUserDialog = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Updating login user..."
+                            val updated = ChrootManager.updateDistroUser(currentDistro, userInput)
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            statusBanner = true to "Default login user set to '${updated.defaultUser}'"
+                            reloadFast(refreshSizeAsync = false)
+                            isBusy = false
+                            busyMessage = ""
+                        }
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUserDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Add Custom Bind Mount Dialog
+    if (showAddCustomMountDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddCustomMountDialog = false },
+            title = { Text("Add Custom Bind Mount") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = customHostPath,
+                        onValueChange = { customHostPath = it },
+                        label = { Text("Android Host Path") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = customTargetPath,
+                        onValueChange = { customTargetPath = it },
+                        label = { Text("Target Path Inside Chroot") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Example: /data/local/tmp -> /mnt/tmp or /mnt/media_rw/XXXX -> /mnt/usb",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val src = customHostPath
+                        val tgt = customTargetPath
+                        showAddCustomMountDialog = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Adding custom mount..."
+                            val (updated, res) = ChrootManager.addCustomMount(currentDistro, src, tgt)
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            statusBanner = res
+                            reloadFast(refreshSizeAsync = false)
+                            isBusy = false
+                            busyMessage = ""
+                        }
+                    }
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddCustomMountDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Edit Startup Script Dialog
+    if (showStartupDialog) {
+        AlertDialog(
+            onDismissRequest = { showStartupDialog = false },
+            title = { Text("Startup Script") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                startupScriptInput = "mkdir -p /run/sshd\n/usr/sbin/sshd || service ssh start"
+                            },
+                            label = { Text("Preset: SSHD") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                startupScriptInput = "service cron start || crond"
+                            },
+                            label = { Text("Preset: Cron") }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = startupScriptInput,
+                        onValueChange = { startupScriptInput = it },
+                        label = { Text("Shell commands executed inside chroot") },
+                        minLines = 4,
+                        maxLines = 8,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showStartupDialog = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Saving startup script..."
+                            val updated = ChrootManager.updateStartupConfig(
+                                currentDistro,
+                                startupScriptInput,
+                                currentDistro.autoRunStartupOnMount
+                            )
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            statusBanner = true to "Startup script saved"
+                            isBusy = false
+                            busyMessage = ""
+                        }
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showStartupDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Delete Confirmation Dialog
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
             title = { Text("Delete ${currentDistro.name}?") },
             text = {
                 Text(
-                    "ChLinux will stop all processes, safely unmount all 6 partitions (dev, dev/pts, proc, sys, system, sdcard), and remove ${currentDistro.rootfsPath}. Your /sdcard data remains safe."
+                    "ChLinux will stop all processes, safely unmount all 7 required partitions and custom mounts, and remove ${currentDistro.rootfsPath}. Your /sdcard data remains safe."
                 )
             },
             confirmButton = {
@@ -669,6 +1222,7 @@ fun DistroDetailScreen(
         )
     }
 
+    // DNS Edit Dialog
     if (showDnsDialog) {
         AlertDialog(
             onDismissRequest = { showDnsDialog = false },
@@ -713,6 +1267,7 @@ fun DistroDetailScreen(
         )
     }
 
+    // Shell Edit Dialog
     if (showShellDialog) {
         AlertDialog(
             onDismissRequest = { showShellDialog = false },
@@ -721,7 +1276,7 @@ fun DistroDetailScreen(
                 OutlinedTextField(
                     value = shellInput,
                     onValueChange = { shellInput = it },
-                    label = { Text("Shell Path (e.g. /bin/bash, /bin/ash)") },
+                    label = { Text("Shell Path (e.g. /bin/bash, /bin/zsh, /bin/ash)") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -850,5 +1405,61 @@ private fun MountPartitionRow(
             onCheckedChange = onToggle,
             enabled = enabled
         )
+    }
+}
+
+@Composable
+private fun CustomMountRow(
+    item: CustomMountStatusItem,
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    onRemove: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.mount.displayTarget,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace
+            )
+            Text(
+                text = "Host: ${item.mount.hostSource}",
+                style = MaterialTheme.typography.bodySmall,
+                color = cs.onSurfaceVariant,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = if (item.isMounted) item.mountDetail else "Not mounted",
+                color = if (item.isMounted) cs.primary else cs.onSurfaceVariant,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Switch(
+            checked = item.isMounted,
+            onCheckedChange = onToggle,
+            enabled = enabled
+        )
+        IconButton(
+            onClick = onRemove,
+            enabled = enabled,
+            modifier = Modifier.size(32.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Remove custom mount",
+                tint = cs.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }

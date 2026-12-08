@@ -160,7 +160,7 @@ fun SetupScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "RootFS is installed under /data/local/chlinux with automatic mounts for /dev, /dev/pts, /proc, /sys, /system, and /sdcard.",
+                                text = "RootFS is installed under /data/local/chlinux with automatic mounts for /dev, /dev/pts, /dev/shm (tmpfs), /proc, /sys, /system, and /sdcard.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = cs.onSecondaryContainer.copy(alpha = 0.85f)
                             )

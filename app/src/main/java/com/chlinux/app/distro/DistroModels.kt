@@ -23,6 +23,22 @@ data class DistroCatalogItem(
     val recommended: Boolean = false
 )
 
+data class CustomMount(
+    val id: String,
+    val hostSource: String,
+    val chrootTarget: String // Relative to rootfs, e.g. "mnt/usb" (displayed as "/mnt/usb")
+) {
+    val displayTarget: String
+        get() = "/" + chrootTarget.trimStart('/')
+}
+
+data class CustomMountStatusItem(
+    val mount: CustomMount,
+    val fullTargetPath: String,
+    val isMounted: Boolean,
+    val mountDetail: String = ""
+)
+
 data class InstalledDistro(
     val id: String,
     val name: String,
@@ -31,10 +47,14 @@ data class InstalledDistro(
     val rootfsPath: String,
     val arch: String = "aarch64",
     val defaultShell: String = "/bin/bash",
+    val defaultUser: String = "root",
     val packageManager: String = "apt",
     val badgeText: String = "LNX",
     val accentColorHex: Long = 0xFF38BDF8,
-    val installedAt: Long = System.currentTimeMillis()
+    val installedAt: Long = System.currentTimeMillis(),
+    val customMounts: List<CustomMount> = emptyList(),
+    val startupScript: String = "",
+    val autoRunStartupOnMount: Boolean = false
 )
 
 enum class MountPartition(
@@ -60,6 +80,14 @@ enum class MountPartition(
         fsType = "devpts",
         sourceLabel = "devpts",
         description = "Pseudo-terminal slaves (PTY)"
+    ),
+    DEV_SHM(
+        key = "dev/shm",
+        displayLabel = "/dev/shm",
+        mountPointRelative = "dev/shm",
+        fsType = "tmpfs",
+        sourceLabel = "tmpfs",
+        description = "POSIX shared memory (tmpfs)"
     ),
     PROC(
         key = "proc",
@@ -95,8 +123,8 @@ enum class MountPartition(
     );
 
     companion object {
-        val mountOrder: List<MountPartition> = listOf(DEV, DEV_PTS, PROC, SYS, SYSTEM, SDCARD)
-        val unmountOrder: List<MountPartition> = listOf(SDCARD, SYSTEM, SYS, PROC, DEV_PTS, DEV)
+        val mountOrder: List<MountPartition> = listOf(DEV, DEV_PTS, DEV_SHM, PROC, SYS, SYSTEM, SDCARD)
+        val unmountOrder: List<MountPartition> = listOf(SDCARD, SYSTEM, SYS, PROC, DEV_SHM, DEV_PTS, DEV)
     }
 }
 
@@ -120,6 +148,7 @@ data class DistroOverviewItem(
 data class DistroDetails(
     val distro: InstalledDistro,
     val mounts: List<MountStatusItem>,
+    val customMounts: List<CustomMountStatusItem>,
     val rootfsSizeBytes: Long,
     val rootfsSizeFormatted: String,
     val dataPartitionUsed: String,
@@ -128,6 +157,8 @@ data class DistroDetails(
     val dataPartitionUsageFraction: Float,
     val osReleasePretty: String,
     val detectedShell: String,
+    val availableUsers: List<String>,
+    val localIpAddress: String,
     val dnsServers: List<String>,
     val runningPids: List<Int>,
     val rootfsExists: Boolean

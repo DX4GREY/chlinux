@@ -3,6 +3,7 @@ package com.chlinux.app.distro
 import android.content.Context
 import com.chlinux.app.root.RootManager
 import com.github.luben.zstd.ZstdInputStream
+import com.github.luben.zstd.ZstdOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -16,7 +17,10 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
@@ -24,7 +28,6 @@ object ChrootManager {
     const val BASE_DIR = "/data/local/chlinux"
     private const val METADATA_FILE = "$BASE_DIR/distros.json"
 
-    // In-memory cache so UI never stalls waiting on disk-walking `du`
     private val sizeCacheBytes = ConcurrentHashMap<String, Long>()
 
     private fun sq(path: String): String = RootManager.shellQuote(path)
@@ -42,6 +45,26 @@ object ChrootManager {
                 val id = obj.optString("id").trim()
                 val rootfsPath = obj.optString("rootfsPath").trim()
                 if (id.isBlank() || rootfsPath.isBlank()) continue
+
+                val customMounts = mutableListOf<CustomMount>()
+                val cmArr = obj.optJSONArray("customMounts")
+                if (cmArr != null) {
+                    for (j in 0 until cmArr.length()) {
+                        val cmObj = cmArr.optJSONObject(j) ?: continue
+                        val src = cmObj.optString("hostSource").trim()
+                        val tgt = cmObj.optString("chrootTarget").trim().trimStart('/')
+                        if (src.isNotBlank() && tgt.isNotBlank()) {
+                            customMounts.add(
+                                CustomMount(
+                                    id = cmObj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                                    hostSource = src,
+                                    chrootTarget = tgt
+                                )
+                            )
+                        }
+                    }
+                }
+
                 list.add(
                     InstalledDistro(
                         id = id,
@@ -51,10 +74,14 @@ object ChrootManager {
                         rootfsPath = rootfsPath,
                         arch = obj.optString("arch", "aarch64"),
                         defaultShell = obj.optString("defaultShell", "/bin/sh"),
+                        defaultUser = obj.optString("defaultUser", "root").ifBlank { "root" },
                         packageManager = obj.optString("packageManager", "unknown"),
                         badgeText = obj.optString("badgeText", "LNX"),
                         accentColorHex = obj.optLong("accentColorHex", 0xFF38BDF8),
-                        installedAt = obj.optLong("installedAt", System.currentTimeMillis())
+                        installedAt = obj.optLong("installedAt", System.currentTimeMillis()),
+                        customMounts = customMounts,
+                        startupScript = obj.optString("startupScript", ""),
+                        autoRunStartupOnMount = obj.optBoolean("autoRunStartupOnMount", false)
                     )
                 )
             }
@@ -73,6 +100,16 @@ object ChrootManager {
     suspend fun saveInstalledDistros(distros: List<InstalledDistro>) = withContext(Dispatchers.IO) {
         val arr = JSONArray()
         for (d in distros) {
+            val cmArr = JSONArray()
+            for (cm in d.customMounts) {
+                cmArr.put(
+                    JSONObject().apply {
+                        put("id", cm.id)
+                        put("hostSource", cm.hostSource)
+                        put("chrootTarget", cm.chrootTarget)
+                    }
+                )
+            }
             val obj = JSONObject().apply {
                 put("id", d.id)
                 put("name", d.name)
@@ -81,10 +118,14 @@ object ChrootManager {
                 put("rootfsPath", d.rootfsPath)
                 put("arch", d.arch)
                 put("defaultShell", d.defaultShell)
+                put("defaultUser", d.defaultUser)
                 put("packageManager", d.packageManager)
                 put("badgeText", d.badgeText)
                 put("accentColorHex", d.accentColorHex)
                 put("installedAt", d.installedAt)
+                put("customMounts", cmArr)
+                put("startupScript", d.startupScript)
+                put("autoRunStartupOnMount", d.autoRunStartupOnMount)
             }
             arr.put(obj)
         }
@@ -99,6 +140,12 @@ CHLINUX_META_EOF
         RootManager.execFast(tmpScript)
     }
 
+    private suspend fun updateDistroRecord(updated: InstalledDistro): InstalledDistro {
+        val all = loadInstalledDistros()
+        saveInstalledDistros(all.map { if (it.id == updated.id) updated else it })
+        return updated
+    }
+
     fun generateUniqueId(baseName: String, existing: List<InstalledDistro>): String {
         val slug = baseName.lowercase(Locale.US)
             .replace(Regex("[^a-z0-9]+"), "-")
@@ -111,10 +158,6 @@ CHLINUX_META_EOF
         return "$slug-$n"
     }
 
-    /**
-     * Ultra-fast Home load (~5-15ms): 1 batched persistent-shell call for distros.json + /proc/mounts.
-     * Uses cached rootfs sizes immediately and never blocks UI on `du`.
-     */
     suspend fun loadDistroOverviewsFast(
         activeSessionDistroIds: Set<String>
     ): List<DistroOverviewItem> = withContext(Dispatchers.IO) {
@@ -149,9 +192,6 @@ CHLINUX_META_EOF
         }
     }
 
-    /**
-     * Computes rootfs size asynchronously in a dedicated su process without blocking the persistent shell.
-     */
     suspend fun computeDistroSizeBytes(rootfsPath: String, forceRefresh: Boolean = false): Long =
         withContext(Dispatchers.IO) {
             if (!forceRefresh) {
@@ -233,6 +273,24 @@ CHLINUX_META_EOF
         }
     }
 
+    private fun buildCustomMountStatuses(
+        distro: InstalledDistro,
+        mountedMap: Map<String, String>
+    ): List<CustomMountStatusItem> {
+        val root = distro.rootfsPath.trimEnd('/')
+        return distro.customMounts.map { cm ->
+            val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
+            val target = "$root/$rel"
+            val detail = mountedMap[target]
+            CustomMountStatusItem(
+                mount = cm,
+                fullTargetPath = target,
+                isMounted = detail != null,
+                mountDetail = detail ?: "Not mounted"
+            )
+        }
+    }
+
     private fun mountSnippetFor(root: String, partition: MountPartition): String {
         val target = "$root/${partition.mountPointRelative}"
         return when (partition) {
@@ -252,6 +310,15 @@ CHLINUX_META_EOF
                         || mount --bind /dev/pts ${sq(target)} \
                         || mount -o bind /dev/pts ${sq(target)}
                 fi
+            """.trimIndent()
+
+            MountPartition.DEV_SHM -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount -t tmpfs -o rw,nosuid,nodev,mode=1777 tmpfs ${sq(target)} \
+                        || mount -t tmpfs tmpfs ${sq(target)}
+                fi
+                chmod 1777 ${sq(target)} 2>/dev/null || true
             """.trimIndent()
 
             MountPartition.PROC -> """
@@ -291,11 +358,26 @@ CHLINUX_META_EOF
         }
     }
 
+    private fun customMountSnippet(root: String, cm: CustomMount): String {
+        val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
+        val target = "$root/$rel"
+        val src = cm.hostSource.trim()
+        return """
+            if [ -e ${sq(src)} ]; then
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount --bind ${sq(src)} ${sq(target)} || mount -o bind ${sq(src)} ${sq(target)}
+                    mount --make-rslave ${sq(target)} 2>/dev/null || mount --make-private ${sq(target)} 2>/dev/null || true
+                fi
+            fi
+        """.trimIndent()
+    }
+
     suspend fun mountPartition(distro: InstalledDistro, partition: MountPartition): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             val root = distro.rootfsPath.trimEnd('/')
             val cmd = buildString {
-                if (partition == MountPartition.DEV_PTS) {
+                if (partition == MountPartition.DEV_PTS || partition == MountPartition.DEV_SHM) {
                     appendLine(mountSnippetFor(root, MountPartition.DEV))
                 }
                 appendLine(mountSnippetFor(root, partition))
@@ -314,14 +396,94 @@ CHLINUX_META_EOF
             }
         }
 
+    suspend fun mountCustomMount(distro: InstalledDistro, cm: CustomMount): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
+            val target = "$root/$rel"
+            val cmd = buildString {
+                appendLine(customMountSnippet(root, cm))
+                appendLine("echo '__MOUNTS_START__'")
+                appendLine("cat /proc/mounts 2>/dev/null")
+                appendLine("echo '__MOUNTS_END__'")
+            }
+            val res = RootManager.execFast(cmd)
+            val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
+            if (mountedMap.containsKey(target)) {
+                true to "Mounted ${cm.displayTarget}"
+            } else {
+                false to "Failed to mount ${cm.hostSource} -> ${cm.displayTarget} (verify host path exists)"
+            }
+        }
+
+    suspend fun unmountCustomMount(distro: InstalledDistro, cm: CustomMount): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
+            val target = "$root/$rel"
+            val cmd = """
+                if grep -Fq " $target " /proc/mounts; then
+                    umount ${sq(target)} 2>/dev/null || umount -l ${sq(target)} 2>/dev/null
+                fi
+                echo '__MOUNTS_START__'
+                cat /proc/mounts 2>/dev/null
+                echo '__MOUNTS_END__'
+            """.trimIndent()
+            val res = RootManager.execFast(cmd)
+            val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
+            if (!mountedMap.containsKey(target)) {
+                true to "Unmounted ${cm.displayTarget}"
+            } else {
+                false to "Failed to unmount ${cm.displayTarget}"
+            }
+        }
+
+    suspend fun addCustomMount(
+        distro: InstalledDistro,
+        hostSource: String,
+        chrootTarget: String
+    ): Pair<InstalledDistro, Pair<Boolean, String>> {
+        val cleanSrc = hostSource.trim().trimEnd('/').ifEmpty { "/" }
+        val cleanTgt = chrootTarget.trim().trimStart('/').trimEnd('/')
+        if (cleanSrc.isBlank() || cleanTgt.isBlank()) {
+            return distro to (false to "Host path and target path cannot be empty")
+        }
+        val reserved = setOf("dev", "dev/pts", "dev/shm", "proc", "sys", "system", "sdcard")
+        if (cleanTgt in reserved) {
+            return distro to (false to "/$cleanTgt is already managed as a required partition")
+        }
+        val newMount = CustomMount(
+            id = UUID.randomUUID().toString().take(8),
+            hostSource = cleanSrc,
+            chrootTarget = cleanTgt
+        )
+        val updated = updateDistroRecord(distro.copy(customMounts = distro.customMounts + newMount))
+        return updated to (true to "Added custom mount $cleanSrc -> /$cleanTgt")
+    }
+
+    suspend fun removeCustomMount(
+        distro: InstalledDistro,
+        cm: CustomMount
+    ): Pair<InstalledDistro, Pair<Boolean, String>> {
+        unmountCustomMount(distro, cm)
+        val updated = updateDistroRecord(
+            distro.copy(customMounts = distro.customMounts.filterNot { it.id == cm.id })
+        )
+        return updated to (true to "Removed custom mount ${cm.displayTarget}")
+    }
+
     /**
-     * Mounts ALL 6 required partitions in ONE single fast root command!
+     * Mounts ALL 7 required partitions + custom bind mounts in ONE fast batched root command,
+     * then optionally runs the distro's startup script if autoRunStartupOnMount is enabled.
      */
     suspend fun mountAll(distro: InstalledDistro): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val root = distro.rootfsPath.trimEnd('/')
         val script = buildString {
             for (part in MountPartition.mountOrder) {
                 appendLine(mountSnippetFor(root, part))
+            }
+            for (cm in distro.customMounts) {
+                appendLine(customMountSnippet(root, cm))
             }
             appendLine("echo '__MOUNTS_START__'")
             appendLine("cat /proc/mounts 2>/dev/null")
@@ -331,11 +493,24 @@ CHLINUX_META_EOF
         val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
         val statuses = buildMountStatuses(distro, mountedMap)
         val missing = statuses.filterNot { it.isMounted }
-        if (missing.isEmpty()) {
-            true to "All 6 partitions mounted"
-        } else {
-            false to "Failed to mount: ${missing.joinToString(", ") { it.partition.displayLabel }}"
+        if (missing.isNotEmpty()) {
+            return@withContext false to "Failed to mount: ${missing.joinToString(", ") { it.partition.displayLabel }}"
         }
+
+        val customMounted = distro.customMounts.count { cm ->
+            mountedMap.containsKey("$root/${cm.chrootTarget.trimStart('/').trimEnd('/')}")
+        }
+        var msg = if (distro.customMounts.isEmpty()) {
+            "All ${MountPartition.mountOrder.size} partitions mounted"
+        } else {
+            "Mounted ${MountPartition.mountOrder.size}/${MountPartition.mountOrder.size} required + $customMounted/${distro.customMounts.size} custom"
+        }
+
+        if (distro.autoRunStartupOnMount && distro.startupScript.isNotBlank()) {
+            val (okStart, _) = runStartupScript(distro)
+            msg += if (okStart) " • Startup script ran" else " • Startup script finished with error"
+        }
+        true to msg
     }
 
     suspend fun unmountPartition(distro: InstalledDistro, partition: MountPartition): Pair<Boolean, String> =
@@ -344,7 +519,9 @@ CHLINUX_META_EOF
             val target = "$root/${partition.mountPointRelative}"
             val cmd = buildString {
                 if (partition == MountPartition.DEV) {
+                    val shmTarget = "$root/${MountPartition.DEV_SHM.mountPointRelative}"
                     val ptsTarget = "$root/${MountPartition.DEV_PTS.mountPointRelative}"
+                    appendLine("if grep -Fq \" $shmTarget \" /proc/mounts; then umount ${sq(shmTarget)} 2>/dev/null || umount -l ${sq(shmTarget)} 2>/dev/null; fi")
                     appendLine("if grep -Fq \" $ptsTarget \" /proc/mounts; then umount ${sq(ptsTarget)} 2>/dev/null || umount -l ${sq(ptsTarget)} 2>/dev/null; fi")
                 }
                 appendLine("if grep -Fq \" $target \" /proc/mounts; then umount ${sq(target)} 2>/dev/null || umount -l ${sq(target)} 2>/dev/null; fi")
@@ -363,9 +540,6 @@ CHLINUX_META_EOF
             }
         }
 
-    /**
-     * Unmounts ALL 6 partitions in strict reverse order in ONE single fast root command!
-     */
     suspend fun unmountAll(
         distro: InstalledDistro,
         killProcessesFirst: Boolean = false
@@ -375,6 +549,10 @@ CHLINUX_META_EOF
         }
         val root = distro.rootfsPath.trimEnd('/')
         val script = buildString {
+            for (cm in distro.customMounts.reversed()) {
+                val target = "$root/${cm.chrootTarget.trimStart('/').trimEnd('/')}"
+                appendLine("if grep -Fq \" $target \" /proc/mounts; then umount ${sq(target)} 2>/dev/null || umount -l ${sq(target)} 2>/dev/null; fi")
+            }
             for (part in MountPartition.unmountOrder) {
                 val target = "$root/${part.mountPointRelative}"
                 appendLine("if grep -Fq \" $target \" /proc/mounts; then umount ${sq(target)} 2>/dev/null || umount -l ${sq(target)} 2>/dev/null; fi")
@@ -422,10 +600,6 @@ CHLINUX_META_EOF
         return pids.distinct()
     }
 
-    /**
-     * Instant Distro Detail inspection (~15ms): gathers mounts, os-release, shell, DNS, df, and PIDs
-     * in ONE batched persistent-shell command. Returns cached size immediately (UI loads `du` async).
-     */
     suspend fun inspectDistroFast(distro: InstalledDistro): DistroDetails = withContext(Dispatchers.IO) {
         val root = distro.rootfsPath.trimEnd('/')
         val script = """
@@ -445,6 +619,17 @@ CHLINUX_META_EOF
             echo "SHELL=${'$'}SHELL_FOUND"
             DNS="$(grep -E '^\s*nameserver\s+' ${sq("$root/etc/resolv.conf")} 2>/dev/null | awk '{print $2}' | tr '\n' ',' | sed 's/,$//')"
             echo "DNS=${'$'}DNS"
+            USERS="root"
+            if [ -f ${sq("$root/etc/passwd")} ]; then
+                EXTRA_U="$(awk -F: '$3 >= 1000 && $3 < 65000 {print $1}' ${sq("$root/etc/passwd")} 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+                if [ -n "${'$'}EXTRA_U" ]; then USERS="root,${'$'}EXTRA_U"; fi
+            fi
+            echo "USERS=${'$'}USERS"
+            LOCAL_IP="$(ip -4 addr show wlan0 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)"
+            if [ -z "${'$'}LOCAL_IP" ]; then
+                LOCAL_IP="$(ip -4 addr show scope global 2>/dev/null | awk '/inet / {print $2}' | cut -d/ -f1 | head -n 1)"
+            fi
+            echo "LOCAL_IP=${'$'}LOCAL_IP"
             DF_LINE="$(df -k /data 2>/dev/null | tail -n 1)"
             echo "DF=${'$'}DF_LINE"
             echo "__MOUNTS_START__"
@@ -472,6 +657,7 @@ CHLINUX_META_EOF
 
         val mountedMap = parseProcMounts(mountsRaw)
         val mounts = buildMountStatuses(distro, mountedMap)
+        val customMountStatuses = buildCustomMountStatuses(distro, mountedMap)
         val pids = parseChrootPids(pidsRaw, root)
 
         val exists = map["EXISTS"] == "1"
@@ -481,6 +667,13 @@ CHLINUX_META_EOF
             .split(',')
             .map { it.trim() }
             .filter { it.isNotBlank() }
+        val usersList = map["USERS"].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .ifEmpty { listOf("root") }
+        val localIp = map["LOCAL_IP"].orEmpty().ifBlank { "Offline" }
 
         var totalBytes = 0L
         var usedBytes = 0L
@@ -501,6 +694,7 @@ CHLINUX_META_EOF
         DistroDetails(
             distro = distro,
             mounts = mounts,
+            customMounts = customMountStatuses,
             rootfsSizeBytes = cachedBytes ?: 0L,
             rootfsSizeFormatted = if (cachedBytes != null) formatBytes(cachedBytes) else "Calculating...",
             dataPartitionUsed = formatBytes(usedBytes),
@@ -509,6 +703,8 @@ CHLINUX_META_EOF
             dataPartitionUsageFraction = fraction,
             osReleasePretty = osPretty,
             detectedShell = detectedShell,
+            availableUsers = usersList,
+            localIpAddress = localIp,
             dnsServers = dnsList,
             runningPids = pids,
             rootfsExists = exists
@@ -537,16 +733,237 @@ EOF
         }
 
     suspend fun updateDistroShell(distro: InstalledDistro, newShell: String): InstalledDistro {
-        val all = loadInstalledDistros()
-        val updated = distro.copy(defaultShell = newShell.trim().ifBlank { "/bin/sh" })
-        saveInstalledDistros(all.map { if (it.id == distro.id) updated else it })
-        return updated
+        return updateDistroRecord(distro.copy(defaultShell = newShell.trim().ifBlank { "/bin/sh" }))
+    }
+
+    suspend fun updateDistroUser(distro: InstalledDistro, newUser: String): InstalledDistro {
+        val cleaned = newUser.trim().ifBlank { "root" }
+        return updateDistroRecord(distro.copy(defaultUser = cleaned))
+    }
+
+    suspend fun createLinuxUser(
+        distro: InstalledDistro,
+        username: String,
+        password: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cleanUser = username.trim()
+        if (!Regex("^[a-z_][a-z0-9_-]{0,31}$").matches(cleanUser)) {
+            return@withContext false to "Invalid username (use lowercase letters, digits, _ or -)"
+        }
+        val root = distro.rootfsPath.trimEnd('/')
+        val chrootBin = RootManager.cachedChrootBinary
+        val shell = distro.defaultShell.ifBlank { "/bin/sh" }
+        val passLine = if (password.isNotBlank()) {
+            "echo ${sq("$cleanUser:$password")} | chpasswd 2>/dev/null || true"
+        } else {
+            ""
+        }
+        val innerScript = """
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            if id ${sq(cleanUser)} >/dev/null 2>&1; then
+                echo "User already exists"
+                exit 0
+            fi
+            if command -v useradd >/dev/null 2>&1; then
+                useradd -m -s ${sq(shell)} ${sq(cleanUser)} || useradd -m ${sq(cleanUser)}
+            elif command -v adduser >/dev/null 2>&1; then
+                adduser -D -s ${sq(shell)} ${sq(cleanUser)} || adduser --disabled-password --gecos "" ${sq(cleanUser)}
+            else
+                echo "Neither useradd nor adduser found"
+                exit 1
+            fi
+            $passLine
+            if [ -f /etc/group ]; then
+                for grp in aid_inet aid_net_raw sudo wheel; do
+                    if grep -q "^${'$'}grp:" /etc/group; then
+                        grep -q "^${'$'}grp:.*${cleanUser}" /etc/group || sed -i "s/^${'$'}grp:\([^:]*:[^:]*:\)\(.*\)/${'$'}grp:\1\2,${cleanUser}/; s/:,/:/" /etc/group
+                    fi
+                done
+            fi
+        """.trimIndent()
+        val res = RootManager.exec("$chrootBin ${sq(root)} /bin/sh -c ${sq(innerScript)}")
+        if (res.isSuccess) {
+            true to "User '$cleanUser' created"
+        } else {
+            false to (res.combinedOutput.ifBlank { "Failed to create user '$cleanUser'" })
+        }
+    }
+
+    suspend fun updateStartupConfig(
+        distro: InstalledDistro,
+        script: String,
+        autoRunOnMount: Boolean
+    ): InstalledDistro {
+        return updateDistroRecord(
+            distro.copy(
+                startupScript = script.trim(),
+                autoRunStartupOnMount = autoRunOnMount
+            )
+        )
+    }
+
+    suspend fun runStartupScript(distro: InstalledDistro): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            if (distro.startupScript.isBlank()) {
+                return@withContext false to "Startup script is empty"
+            }
+            val root = distro.rootfsPath.trimEnd('/')
+            val chrootBin = RootManager.cachedChrootBinary
+            val fullInner = """
+                export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                export HOME="/root"
+                export USER="root"
+                export LANG="C.UTF-8"
+                ${distro.startupScript}
+            """.trimIndent()
+            val res = RootManager.exec(
+                "$chrootBin ${sq(root)} /bin/sh -c ${sq(fullInner)}",
+                timeoutMs = 20_000L
+            )
+            val output = res.combinedOutput.take(300)
+            if (res.isSuccess) {
+                true to (if (output.isNotBlank()) "Startup script ran:\n$output" else "Startup script executed successfully")
+            } else {
+                false to (if (output.isNotBlank()) "Startup script error (exit ${res.exitCode}):\n$output" else "Startup script failed (exit ${res.exitCode})")
+            }
+        }
+
+    /**
+     * Exports the distro rootfs to a compressed .tar.zst backup in /sdcard/Download/
+     * while safely excluding virtual/bind mount points (/dev, /proc, /sys, /system, /sdcard, custom mounts).
+     */
+    suspend fun backupDistroToZst(
+        distro: InstalledDistro,
+        onProgress: (String) -> Unit
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val fileName = "chlinux-${distro.id}-$stamp.tar.zst"
+        val destDir = "/storage/emulated/0/Download"
+        val destPath = "$destDir/$fileName"
+
+        val bb = RootManager.cachedBusyBox
+        val tarBin = if (bb != null) "$bb tar" else "tar"
+
+        val excludes = mutableListOf(
+            "./dev",
+            "./dev/*",
+            "./proc",
+            "./proc/*",
+            "./sys",
+            "./sys/*",
+            "./system",
+            "./system/*",
+            "./sdcard",
+            "./sdcard/*",
+            "./tmp/*"
+        )
+        for (cm in distro.customMounts) {
+            val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
+            if (rel.isNotBlank()) {
+                excludes.add("./$rel")
+                excludes.add("./$rel/*")
+            }
+        }
+        val excludeArgs = excludes.joinToString(" ") { "--exclude=${sq(it)}" }
+
+        RootManager.execFast("mkdir -p ${sq(destDir)}")
+        onProgress("Starting backup of ${distro.name}...")
+
+        val tarProc = ProcessBuilder(
+            *RootManager.buildSuCommandArgs("$tarBin -cpf - $excludeArgs -C ${sq(root)} .")
+        ).start()
+
+        val tarErr = StringBuilder()
+        val errThread = Thread {
+            try {
+                tarProc.errorStream.bufferedReader().use { br ->
+                    var line: String?
+                    while (br.readLine().also { line = it } != null) {
+                        if (tarErr.length < 600) tarErr.append(line).append('\n')
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        errThread.start()
+
+        val writeProc = ProcessBuilder(
+            *RootManager.buildSuCommandArgs("cat > ${sq(destPath)}")
+        ).start()
+
+        var compressedBytes = 0L
+        var lastEmit = 0L
+
+        try {
+            val countingOut = object : java.io.FilterOutputStream(BufferedOutputStream(writeProc.outputStream, 65536)) {
+                override fun write(b: ByteArray, off: Int, len: Int) {
+                    out.write(b, off, len)
+                    compressedBytes += len
+                    val now = System.currentTimeMillis()
+                    if (now - lastEmit >= 250L) {
+                        lastEmit = now
+                        onProgress("Compressing (.tar.zst): ${formatBytes(compressedBytes)} written...")
+                    }
+                }
+
+                override fun write(b: Int) {
+                    out.write(b)
+                    compressedBytes++
+                }
+            }
+
+            BufferedInputStream(tarProc.inputStream, 65536).use { tarIn ->
+                ZstdOutputStream(countingOut, 3).use { zstOut ->
+                    val buf = ByteArray(65536)
+                    while (true) {
+                        val n = tarIn.read(buf)
+                        if (n < 0) break
+                        zstOut.write(buf, 0, n)
+                    }
+                    zstOut.flush()
+                }
+            }
+
+            val tarCode = tarProc.waitFor()
+            val writeCode = writeProc.waitFor()
+            errThread.join(2000)
+
+            if (writeCode != 0) {
+                RootManager.execFast("rm -f ${sq(destPath)}")
+                return@withContext false to "Failed to write backup file (exit $writeCode)"
+            }
+            if (tarCode != 0 && compressedBytes < 1024L) {
+                RootManager.execFast("rm -f ${sq(destPath)}")
+                return@withContext false to "Backup tar failed (exit $tarCode): ${tarErr.toString().trim()}"
+            }
+
+            true to "Backup saved to /sdcard/Download/$fileName (${formatBytes(compressedBytes)})"
+        } catch (t: Throwable) {
+            tarProc.destroy()
+            writeProc.destroy()
+            RootManager.execFast("rm -f ${sq(destPath)}")
+            false to "Backup failed: ${t.message ?: t::class.java.simpleName}"
+        }
     }
 
     fun buildChrootEntryCommand(distro: InstalledDistro): String {
         val root = distro.rootfsPath.trimEnd('/')
         val chrootBin = RootManager.cachedChrootBinary
         val preferredShell = distro.defaultShell.ifBlank { "/bin/bash" }
+        val loginUser = distro.defaultUser.trim().ifBlank { "root" }
+
+        val execLine = if (loginUser == "root") {
+            """exec $chrootBin "${'$'}ROOTFS" "${'$'}SHELL_BIN" -l"""
+        } else {
+            """
+            if grep -q "^${loginUser}:" "${'$'}ROOTFS/etc/passwd" 2>/dev/null; then
+                exec $chrootBin "${'$'}ROOTFS" /bin/sh -c "exec su - ${sq(loginUser)} -s \"${'$'}SHELL_BIN\" || exec su - ${sq(loginUser)}"
+            else
+                exec $chrootBin "${'$'}ROOTFS" "${'$'}SHELL_BIN" -l
+            fi
+            """.trimIndent()
+        }
 
         return """
             ROOTFS=${sq(root)}
@@ -563,13 +980,13 @@ EOF
             unset LD_PRELOAD LD_LIBRARY_PATH ANDROID_ROOT ANDROID_DATA ANDROID_ASSETS ANDROID_BOOTLOGO BOOTCLASSPATH DEX2OATBOOTCLASSPATH
             export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             export HOME="/root"
-            export USER="root"
-            export LOGNAME="root"
+            export USER=${sq(loginUser)}
+            export LOGNAME=${sq(loginUser)}
             export TERM="xterm-256color"
             export COLORTERM="truecolor"
             export LANG="C.UTF-8"
             export TMPDIR="/tmp"
-            exec $chrootBin "${'$'}ROOTFS" "${'$'}SHELL_BIN" -l
+            $execLine
         """.trimIndent()
     }
 
@@ -830,11 +1247,11 @@ EOF
             emit("Preparing RootFS", "Normalized nested rootfs layout...", null, "-> Flattened nested rootfs directory", false, false, null)
         }
 
-        emit("Configuring System", "Setting up mountpoints, DNS, hosts, and Android network groups...", null, "-> Configuring mountpoints (dev, dev/pts, proc, sys, system, sdcard) & DNS", false, false, null)
+        emit("Configuring System", "Setting up mountpoints (including /dev/shm tmpfs), DNS, hosts, and Android network groups...", null, "-> Configuring mountpoints (dev, dev/pts, dev/shm, proc, sys, system, sdcard) & DNS", false, false, null)
         val bootstrapScript = """
             ROOT=${sq(rootfsPath)}
-            mkdir -p "${'$'}ROOT/dev" "${'$'}ROOT/dev/pts" "${'$'}ROOT/proc" "${'$'}ROOT/sys" "${'$'}ROOT/system" "${'$'}ROOT/sdcard" "${'$'}ROOT/tmp" "${'$'}ROOT/root" "${'$'}ROOT/etc"
-            chmod 1777 "${'$'}ROOT/tmp"
+            mkdir -p "${'$'}ROOT/dev" "${'$'}ROOT/dev/pts" "${'$'}ROOT/dev/shm" "${'$'}ROOT/proc" "${'$'}ROOT/sys" "${'$'}ROOT/system" "${'$'}ROOT/sdcard" "${'$'}ROOT/tmp" "${'$'}ROOT/root" "${'$'}ROOT/etc"
+            chmod 1777 "${'$'}ROOT/tmp" "${'$'}ROOT/dev/shm"
 
             rm -f "${'$'}ROOT/etc/resolv.conf"
             cat <<'EOF' > "${'$'}ROOT/etc/resolv.conf"
@@ -887,6 +1304,7 @@ EOF
             rootfsPath = rootfsPath,
             arch = "aarch64",
             defaultShell = detectedShell,
+            defaultUser = "root",
             packageManager = packageManager,
             badgeText = badgeText,
             accentColorHex = accentColorHex,
@@ -896,13 +1314,13 @@ EOF
         val updatedList = loadInstalledDistros() + installed
         saveInstalledDistros(updatedList)
 
-        emit("Mounting Partitions", "Mounting dev, dev/pts, proc, sys, system, sdcard...", null, "-> Mounting 6 required chroot partitions...", false, false, null)
+        emit("Mounting Partitions", "Mounting dev, dev/pts, dev/shm, proc, sys, system, sdcard...", null, "-> Mounting all 7 required chroot partitions...", false, false, null)
         val (mountOk, mountMsg) = mountAll(installed)
         emit(
             "Installation Complete",
             if (mountOk) "$displayName is ready!" else "Installed (mount notice: $mountMsg)",
             1f,
-            if (mountOk) "-> All 6 partitions mounted successfully!" else "-> Installed with mount notice: $mountMsg",
+            if (mountOk) "-> All 7 partitions mounted successfully!" else "-> Installed with mount notice: $mountMsg",
             true,
             false,
             installed
@@ -1073,7 +1491,6 @@ EOF
         }
         readerThread.start()
 
-        // If archive is in /sdcard or another root-only path (Scoped Storage), stream via `su -c cat`
         var catProcess: Process? = null
         val rawStream: InputStream = if (archiveFile.canRead()) {
             BufferedInputStream(FileInputStream(archiveFile), 65536)
@@ -1188,7 +1605,7 @@ EOF
                 instanceFollowRedirects = false
                 connectTimeout = 20_000
                 readTimeout = 60_000
-                setRequestProperty("User-Agent", "ChLinux/1.0 (Android; ARM64)")
+                setRequestProperty("User-Agent", "ChLinux/1.1 (Android; ARM64)")
             }
             val code = conn.responseCode
             if (code in listOf(301, 302, 303, 307, 308)) {
@@ -1234,7 +1651,7 @@ EOF
                     while (true) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        outWrite(output, buf, n)
+                        output.write(buf, 0, n)
                         downloaded += n
                         val now = System.currentTimeMillis()
                         if (now - lastEmitTime >= 150L) {
@@ -1249,10 +1666,6 @@ EOF
         } finally {
             conn.disconnect()
         }
-    }
-
-    private fun outWrite(output: FileOutputStream, buf: ByteArray, n: Int) {
-        output.write(buf, 0, n)
     }
 
     fun formatBytes(bytes: Long): String {

@@ -23,17 +23,20 @@ Created by **Dx4Grey**.
   - Import custom rootfs archives from local storage (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`) or a custom URL, with built-in native Zstandard (`zstd-jni`) and pure-Java XZ streaming piped into root `tar`.
   - Automatically configures DNS (`/etc/resolv.conf`), `/etc/hosts`, hostname, Android networking groups (`aid_inet`, `aid_net_raw`), and APT sandbox settings.
 
-- **Required 6-Partition Mount Management**
-  - Dedicated management and live `/proc/mounts` verification for all required chroot mounts:
-    - `/dev` (bind)
+- **Required 7-Partition Mount & Distro Management**
+  - Dedicated management and live `/proc/mounts` verification in the global mount namespace (`su --mount-master`) for all 7 required chroot mounts:
+    - `/dev` (bind, `rslave`)
     - `/dev/pts` (`devpts` / bind fallback)
+    - `/dev/shm` (`tmpfs`, POSIX shared memory)
     - `/proc` (`proc`)
     - `/sys` (`sysfs`)
-    - `/system` (bind)
-    - `/sdcard` (bind `/storage/emulated/0`)
-  - Smart single **Mount / Unmount Partitions** toggle button plus individual per-partition switches.
-  - Pre-launch mount verification before entering chroot, and safe unmount verification before deleting any distro so `/sdcard` and `/system` are never touched.
-  - Real-time RootFS disk usage calculation (computed asynchronously without crossing mounted partitions), `/data` free space bar, DNS & default shell configuration, and active chroot PID monitoring.
+    - `/system` (bind, `rslave`)
+    - `/sdcard` (bind `/storage/emulated/0`, `rslave`)
+  - **Custom Bind Mounts:** Add and toggle extra host-to-chroot bind mounts (e.g., USB OTG or `/data/local/tmp`).
+  - **Backup / Export Distro (`.tar.zst`):** One-tap compressed Zstandard backup to `/sdcard/Download/`, safely excluding virtual and bind mounts.
+  - **Custom Login User (Non-Root):** Choose any Linux user from `/etc/passwd` or create a new non-root user directly from Distro Detail.
+  - **Startup Script & Local IP:** Configure custom startup commands (e.g., `sshd`, `cron`) with optional auto-run on mount, plus live local IP display for SSH access.
+  - Smart single **Mount / Unmount Partitions** toggle button plus individual per-partition switches, pre-launch mount verification, and safe unmount verification before deleting any distro.
 
 - **Native PTY Multi-Tab Terminal**
   - Native C JNI PTY engine (`libchlinuxpty.so` using `/dev/ptmx`, `fork`, `setsid`, `TIOCSCTTY`, `TIOCSWINSZ`).

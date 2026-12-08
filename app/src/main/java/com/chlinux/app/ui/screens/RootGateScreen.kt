@@ -143,7 +143,7 @@ fun RootGateScreen(
                             Spacer(modifier = Modifier.height(8.dp))
 
                             Text(
-                                text = "ChLinux requires root privileges (uid=0) to mount dev, dev/pts, proc, sys, system, and sdcard partitions and launch Linux chroot environments.",
+                                text = "ChLinux requires root privileges (uid=0) to mount dev, dev/pts, dev/shm (tmpfs), proc, sys, system, and sdcard partitions and launch Linux chroot environments.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = cs.onSurfaceVariant
                             )
