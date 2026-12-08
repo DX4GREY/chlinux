@@ -240,6 +240,7 @@ CHLINUX_META_EOF
                 mkdir -p ${sq(target)}
                 if ! grep -Fq " $target " /proc/mounts; then
                     mount --bind /dev ${sq(target)} || mount -o bind /dev ${sq(target)}
+                    mount --make-rslave ${sq(target)} 2>/dev/null || mount --make-private ${sq(target)} 2>/dev/null || true
                 fi
             """.trimIndent()
 
@@ -271,6 +272,7 @@ CHLINUX_META_EOF
                 mkdir -p ${sq(target)}
                 if ! grep -Fq " $target " /proc/mounts; then
                     mount --bind /system ${sq(target)} || mount -o bind /system ${sq(target)}
+                    mount --make-rslave ${sq(target)} 2>/dev/null || mount --make-private ${sq(target)} 2>/dev/null || true
                 fi
             """.trimIndent()
 
@@ -283,6 +285,7 @@ CHLINUX_META_EOF
                         || mount -o bind "${'$'}SD_SRC" ${sq(target)} \
                         || mount --bind /sdcard ${sq(target)} \
                         || mount -o bind /sdcard ${sq(target)}
+                    mount --make-rslave ${sq(target)} 2>/dev/null || mount --make-private ${sq(target)} 2>/dev/null || true
                 fi
             """.trimIndent()
         }
@@ -1052,11 +1055,8 @@ EOF
         tarBin: String,
         rootfsPath: String
     ) {
-        val suBin = RootManager.cachedSuPath
         val tarProcess = ProcessBuilder(
-            suBin,
-            "-c",
-            "$tarBin -xpf - -C ${sq(rootfsPath)}"
+            *RootManager.buildSuCommandArgs("$tarBin -xpf - -C ${sq(rootfsPath)}")
         ).redirectErrorStream(true).start()
 
         val errOutput = StringBuilder()
@@ -1079,9 +1079,7 @@ EOF
             BufferedInputStream(FileInputStream(archiveFile), 65536)
         } else {
             catProcess = ProcessBuilder(
-                suBin,
-                "-c",
-                "cat ${sq(archiveFile.absolutePath)}"
+                *RootManager.buildSuCommandArgs("cat ${sq(archiveFile.absolutePath)}")
             ).start()
             BufferedInputStream(catProcess.inputStream, 65536)
         }

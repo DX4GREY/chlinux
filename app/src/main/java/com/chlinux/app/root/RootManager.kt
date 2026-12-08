@@ -65,12 +65,32 @@ object RootManager {
         private set
 
     @Volatile
+    var supportsMountMaster: Boolean = false
+        private set
+
+    @Volatile
     var cachedBusyBox: String? = null
         private set
 
     @Volatile
     var cachedChrootBinary: String = "chroot"
         private set
+
+    fun buildSuInteractiveArgs(): List<String> {
+        return if (supportsMountMaster) {
+            listOf(cachedSuPath, "--mount-master")
+        } else {
+            listOf(cachedSuPath)
+        }
+    }
+
+    fun buildSuCommandArgs(command: String): Array<String> {
+        return if (supportsMountMaster) {
+            arrayOf(cachedSuPath, "--mount-master", "-c", command)
+        } else {
+            arrayOf(cachedSuPath, "-c", command)
+        }
+    }
 
     // Persistent root shell for ultra-fast short commands (~2-5ms vs ~150ms per su fork)
     private val shellLock = Any()
@@ -110,7 +130,7 @@ object RootManager {
         }
         closePersistentShell()
         return try {
-            val p = ProcessBuilder(cachedSuPath)
+            val p = ProcessBuilder(buildSuInteractiveArgs())
                 .redirectErrorStream(true)
                 .start()
             persistentProc = p
@@ -129,7 +149,7 @@ object RootManager {
     suspend fun execFast(command: String): RootResult = withContext(Dispatchers.IO) {
         synchronized(shellLock) {
             if (!ensurePersistentShell()) {
-                return@withContext execInternal(cachedSuPath, command, 15_000L)
+                return@withContext execInternal(buildSuInteractiveArgs(), command, 15_000L)
             }
             val token = "__CHLINUX_END_${cmdSeq.incrementAndGet()}__"
             try {
@@ -153,12 +173,12 @@ object RootManager {
                 }
                 if (!matched) {
                     closePersistentShell()
-                    return@withContext execInternal(cachedSuPath, command, 15_000L)
+                    return@withContext execInternal(buildSuInteractiveArgs(), command, 15_000L)
                 }
                 RootResult(exitCode = exitCode, stdout = out.toString(), stderr = "")
             } catch (_: Throwable) {
                 closePersistentShell()
-                execInternal(cachedSuPath, command, 15_000L)
+                execInternal(buildSuInteractiveArgs(), command, 15_000L)
             }
         }
     }
@@ -196,7 +216,14 @@ object RootManager {
             echo "CHROOT=${'$'}CH"
         """.trimIndent()
 
-        val res = execInternal(suBin, probeScript, timeoutMs = 15_000L)
+        // Try --mount-master first so chroot mounts live in the global mount namespace (PID 1)
+        // and persist even if the app is swiped away from recents.
+        var usedMountMaster = true
+        var res = execInternal(listOf(suBin, "--mount-master"), probeScript, timeoutMs = 15_000L)
+        if (!res.isSuccess || !res.stdout.contains("uid=0")) {
+            usedMountMaster = false
+            res = execInternal(listOf(suBin), probeScript, timeoutMs = 15_000L)
+        }
         val map = mutableMapOf<String, String>()
         res.stdout.lineSequence().forEach { line ->
             val idx = line.indexOf('=')
@@ -207,6 +234,7 @@ object RootManager {
 
         val uidLine = map["ID"].orEmpty()
         if (!res.isSuccess || !uidLine.contains("uid=0")) {
+            supportsMountMaster = false
             val detail = when {
                 res.stderr.isNotBlank() -> res.stderr.trim()
                 res.stdout.isNotBlank() -> res.stdout.trim()
@@ -219,13 +247,15 @@ object RootManager {
             )
         }
 
+        supportsMountMaster = usedMountMaster
         val busybox = map["BUSYBOX"]?.takeIf { it.isNotBlank() }
         val chrootBin = map["CHROOT"]?.takeIf { it.isNotBlank() } ?: "chroot"
         cachedBusyBox = busybox
         cachedChrootBinary = chrootBin
 
-        // Warm persistent shell for subsequent instant commands
+        // Reset & warm persistent shell in the detected mount namespace
         synchronized(shellLock) {
+            closePersistentShell()
             ensurePersistentShell()
         }
 
@@ -247,13 +277,13 @@ object RootManager {
      */
     suspend fun exec(command: String, timeoutMs: Long = 30_000L): RootResult =
         withContext(Dispatchers.IO) {
-            execInternal(cachedSuPath, command, timeoutMs)
+            execInternal(buildSuInteractiveArgs(), command, timeoutMs)
         }
 
-    private fun execInternal(suBin: String, command: String, timeoutMs: Long): RootResult {
+    private fun execInternal(suCmd: List<String>, command: String, timeoutMs: Long): RootResult {
         var process: Process? = null
         return try {
-            process = ProcessBuilder(suBin).start()
+            process = ProcessBuilder(suCmd).start()
 
             val stdoutBuilder = StringBuilder()
             val stderrBuilder = StringBuilder()

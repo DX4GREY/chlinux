@@ -97,7 +97,7 @@ class PtySession(
             "PATH=/system/bin:/system/xbin:/sbin:/vendor/bin:/data/adb/magisk:/data/adb/ksu/bin"
         )
 
-        val args = arrayOf(suBin, "-c", chrootScript)
+        val args = RootManager.buildSuCommandArgs(chrootScript)
 
         emulator.resize(rows, cols)
         notifyDirty()
