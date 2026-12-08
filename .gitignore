@@ -1,0 +1,39 @@
+# Built application files
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Gradle files
+.gradle/
+build/
+app/build/
+.kotlin/
+
+# Local configuration (SDK paths, machine-specific overrides)
+local.properties
+
+# IntelliJ / Android Studio
+.idea/
+*.iml
+*.ipr
+*.iws
+.navigation/
+captures/
+output.json
+
+# External native build caches
+.externalNativeBuild/
+.cxx/
+obj/
+
+# Signing keys & secrets
+*.jks
+*.keystore
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+*~

@@ -1,0 +1,1209 @@
+package com.chlinux.app.distro
+
+import android.content.Context
+import com.chlinux.app.root.RootManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.tukaani.xz.XZInputStream
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.GZIPInputStream
+
+object ChrootManager {
+    const val BASE_DIR = "/data/local/chlinux"
+    private const val METADATA_FILE = "$BASE_DIR/distros.json"
+
+    // In-memory cache so UI never stalls waiting on disk-walking `du`
+    private val sizeCacheBytes = ConcurrentHashMap<String, Long>()
+
+    private fun sq(path: String): String = RootManager.shellQuote(path)
+
+    suspend fun ensureBaseDir() {
+        RootManager.execFast("mkdir -p ${sq(BASE_DIR)} && chmod 755 ${sq(BASE_DIR)}")
+    }
+
+    private fun parseDistrosJson(raw: String): List<InstalledDistro> {
+        val list = mutableListOf<InstalledDistro>()
+        try {
+            val arr = JSONArray(raw.trim().ifBlank { "[]" })
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val id = obj.optString("id").trim()
+                val rootfsPath = obj.optString("rootfsPath").trim()
+                if (id.isBlank() || rootfsPath.isBlank()) continue
+                list.add(
+                    InstalledDistro(
+                        id = id,
+                        name = obj.optString("name", id),
+                        distroType = obj.optString("distroType", "custom"),
+                        version = obj.optString("version", "ARM64"),
+                        rootfsPath = rootfsPath,
+                        arch = obj.optString("arch", "aarch64"),
+                        defaultShell = obj.optString("defaultShell", "/bin/sh"),
+                        packageManager = obj.optString("packageManager", "unknown"),
+                        badgeText = obj.optString("badgeText", "LNX"),
+                        accentColorHex = obj.optLong("accentColorHex", 0xFF38BDF8),
+                        installedAt = obj.optLong("installedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        } catch (_: Throwable) {
+        }
+        return list
+    }
+
+    suspend fun loadInstalledDistros(): List<InstalledDistro> = withContext(Dispatchers.IO) {
+        val res = RootManager.execFast(
+            "mkdir -p ${sq(BASE_DIR)} && cat ${sq(METADATA_FILE)} 2>/dev/null || echo '[]'"
+        )
+        parseDistrosJson(res.stdout)
+    }
+
+    suspend fun saveInstalledDistros(distros: List<InstalledDistro>) = withContext(Dispatchers.IO) {
+        val arr = JSONArray()
+        for (d in distros) {
+            val obj = JSONObject().apply {
+                put("id", d.id)
+                put("name", d.name)
+                put("distroType", d.distroType)
+                put("version", d.version)
+                put("rootfsPath", d.rootfsPath)
+                put("arch", d.arch)
+                put("defaultShell", d.defaultShell)
+                put("packageManager", d.packageManager)
+                put("badgeText", d.badgeText)
+                put("accentColorHex", d.accentColorHex)
+                put("installedAt", d.installedAt)
+            }
+            arr.put(obj)
+        }
+        val json = arr.toString(2)
+        val tmpScript = """
+            mkdir -p ${sq(BASE_DIR)}
+            cat <<'CHLINUX_META_EOF' > ${sq(METADATA_FILE)}
+$json
+CHLINUX_META_EOF
+            chmod 644 ${sq(METADATA_FILE)}
+        """.trimIndent()
+        RootManager.execFast(tmpScript)
+    }
+
+    fun generateUniqueId(baseName: String, existing: List<InstalledDistro>): String {
+        val slug = baseName.lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .ifBlank { "linux" }
+        val used = existing.map { it.id }.toSet()
+        if (slug !in used) return slug
+        var n = 2
+        while ("$slug-$n" in used) n++
+        return "$slug-$n"
+    }
+
+    /**
+     * Ultra-fast Home load (~5-15ms): 1 batched persistent-shell call for distros.json + /proc/mounts.
+     * Uses cached rootfs sizes immediately and never blocks UI on `du`.
+     */
+    suspend fun loadDistroOverviewsFast(
+        activeSessionDistroIds: Set<String>
+    ): List<DistroOverviewItem> = withContext(Dispatchers.IO) {
+        val script = """
+            mkdir -p ${sq(BASE_DIR)}
+            echo "__META_START__"
+            cat ${sq(METADATA_FILE)} 2>/dev/null || echo '[]'
+            echo "__META_END__"
+            echo "__MOUNTS_START__"
+            cat /proc/mounts 2>/dev/null
+            echo "__MOUNTS_END__"
+        """.trimIndent()
+
+        val res = RootManager.execFast(script)
+        val metaJson = extractSection(res.stdout, "__META_START__", "__META_END__")
+        val mountsRaw = extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__")
+
+        val distros = parseDistrosJson(metaJson)
+        if (distros.isEmpty()) return@withContext emptyList()
+        val mountedMap = parseProcMounts(mountsRaw)
+
+        distros.map { distro ->
+            val statuses = buildMountStatuses(distro, mountedMap)
+            val cachedSize = sizeCacheBytes[distro.rootfsPath]
+            DistroOverviewItem(
+                distro = distro,
+                mountedCount = statuses.count { it.isMounted },
+                totalMounts = MountPartition.mountOrder.size,
+                sizeFormatted = if (cachedSize != null) formatBytes(cachedSize) else "...",
+                activeSession = distro.id in activeSessionDistroIds
+            )
+        }
+    }
+
+    /**
+     * Computes rootfs size asynchronously in a dedicated su process without blocking the persistent shell.
+     */
+    suspend fun computeDistroSizeBytes(rootfsPath: String, forceRefresh: Boolean = false): Long =
+        withContext(Dispatchers.IO) {
+            if (!forceRefresh) {
+                sizeCacheBytes[rootfsPath]?.let { return@withContext it }
+            }
+            val root = rootfsPath.trimEnd('/')
+            val cmd = """
+                if [ ! -d ${sq(root)} ]; then echo 0; exit 0; fi
+                TOTAL=0
+                for entry in ${sq(root)}/* ${sq(root)}/.[!.]*; do
+                    [ -e "${'$'}entry" ] || continue
+                    name="$(basename "${'$'}entry")"
+                    case "${'$'}name" in
+                        dev|proc|sys|system|sdcard) continue ;;
+                    esac
+                    kb="$(du -skx "${'$'}entry" 2>/dev/null | awk '{print $1}')"
+                    if [ -z "${'$'}kb" ]; then
+                        kb="$(du -sk "${'$'}entry" 2>/dev/null | awk '{print $1}')"
+                    fi
+                    if [ -n "${'$'}kb" ]; then
+                        TOTAL=$((TOTAL + kb))
+                    fi
+                done
+                echo "${'$'}TOTAL"
+            """.trimIndent()
+            val res = RootManager.exec(cmd, timeoutMs = 25_000L)
+            val kb = res.stdout.trim().lineSequence().lastOrNull()?.trim()?.toLongOrNull() ?: 0L
+            val bytes = kb * 1024L
+            sizeCacheBytes[rootfsPath] = bytes
+            bytes
+        }
+
+    fun getCachedSizeBytes(rootfsPath: String): Long? = sizeCacheBytes[rootfsPath]
+
+    suspend fun getMountStatuses(distro: InstalledDistro): List<MountStatusItem> =
+        withContext(Dispatchers.IO) {
+            val mountsRes = RootManager.execFast("cat /proc/mounts 2>/dev/null")
+            val mountedMap = parseProcMounts(mountsRes.stdout)
+            buildMountStatuses(distro, mountedMap)
+        }
+
+    private fun extractSection(text: String, startMarker: String, endMarker: String): String {
+        val start = text.indexOf(startMarker)
+        if (start < 0) return ""
+        val contentStart = start + startMarker.length
+        val end = text.indexOf(endMarker, contentStart)
+        if (end < 0) return text.substring(contentStart)
+        return text.substring(contentStart, end).trim()
+    }
+
+    private fun parseProcMounts(procMountsText: String): Map<String, String> {
+        val map = mutableMapOf<String, String>()
+        procMountsText.lineSequence().forEach { line ->
+            val parts = line.trim().split(' ')
+            if (parts.size >= 3) {
+                val src = parts[0]
+                val target = parts[1].replace("\\040", " ").trimEnd('/').ifEmpty { "/" }
+                val fsType = parts[2]
+                map[target] = "$src ($fsType)"
+            }
+        }
+        return map
+    }
+
+    private fun buildMountStatuses(
+        distro: InstalledDistro,
+        mountedMap: Map<String, String>
+    ): List<MountStatusItem> {
+        val root = distro.rootfsPath.trimEnd('/')
+        return MountPartition.mountOrder.map { part ->
+            val target = "$root/${part.mountPointRelative}"
+            val detail = mountedMap[target]
+            MountStatusItem(
+                partition = part,
+                targetPath = target,
+                isMounted = detail != null,
+                mountDetail = detail ?: "Not mounted"
+            )
+        }
+    }
+
+    private fun mountSnippetFor(root: String, partition: MountPartition): String {
+        val target = "$root/${partition.mountPointRelative}"
+        return when (partition) {
+            MountPartition.DEV -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount --bind /dev ${sq(target)} || mount -o bind /dev ${sq(target)}
+                fi
+            """.trimIndent()
+
+            MountPartition.DEV_PTS -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount -t devpts -o rw,nosuid,noexec,gid=5,mode=620 devpts ${sq(target)} \
+                        || mount -t devpts devpts ${sq(target)} \
+                        || mount --bind /dev/pts ${sq(target)} \
+                        || mount -o bind /dev/pts ${sq(target)}
+                fi
+            """.trimIndent()
+
+            MountPartition.PROC -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount -t proc proc ${sq(target)}
+                fi
+            """.trimIndent()
+
+            MountPartition.SYS -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount -t sysfs sysfs ${sq(target)}
+                fi
+            """.trimIndent()
+
+            MountPartition.SYSTEM -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    mount --bind /system ${sq(target)} || mount -o bind /system ${sq(target)}
+                fi
+            """.trimIndent()
+
+            MountPartition.SDCARD -> """
+                mkdir -p ${sq(target)}
+                if ! grep -Fq " $target " /proc/mounts; then
+                    SD_SRC="/storage/emulated/0"
+                    if [ ! -d "${'$'}SD_SRC" ]; then SD_SRC="/sdcard"; fi
+                    mount --bind "${'$'}SD_SRC" ${sq(target)} \
+                        || mount -o bind "${'$'}SD_SRC" ${sq(target)} \
+                        || mount --bind /sdcard ${sq(target)} \
+                        || mount -o bind /sdcard ${sq(target)}
+                fi
+            """.trimIndent()
+        }
+    }
+
+    suspend fun mountPartition(distro: InstalledDistro, partition: MountPartition): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            val cmd = buildString {
+                if (partition == MountPartition.DEV_PTS) {
+                    appendLine(mountSnippetFor(root, MountPartition.DEV))
+                }
+                appendLine(mountSnippetFor(root, partition))
+                appendLine("echo '__MOUNTS_START__'")
+                appendLine("cat /proc/mounts 2>/dev/null")
+                appendLine("echo '__MOUNTS_END__'")
+            }
+
+            val res = RootManager.execFast(cmd)
+            val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
+            val after = buildMountStatuses(distro, mountedMap).firstOrNull { it.partition == partition }
+            if (after?.isMounted == true) {
+                true to "Mounted ${partition.displayLabel}"
+            } else {
+                false to "Failed to mount ${partition.displayLabel}"
+            }
+        }
+
+    /**
+     * Mounts ALL 6 required partitions in ONE single fast root command!
+     */
+    suspend fun mountAll(distro: InstalledDistro): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val script = buildString {
+            for (part in MountPartition.mountOrder) {
+                appendLine(mountSnippetFor(root, part))
+            }
+            appendLine("echo '__MOUNTS_START__'")
+            appendLine("cat /proc/mounts 2>/dev/null")
+            appendLine("echo '__MOUNTS_END__'")
+        }
+        val res = RootManager.execFast(script)
+        val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
+        val statuses = buildMountStatuses(distro, mountedMap)
+        val missing = statuses.filterNot { it.isMounted }
+        if (missing.isEmpty()) {
+            true to "All 6 partitions mounted"
+        } else {
+            false to "Failed to mount: ${missing.joinToString(", ") { it.partition.displayLabel }}"
+        }
+    }
+
+    suspend fun unmountPartition(distro: InstalledDistro, partition: MountPartition): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            val target = "$root/${partition.mountPointRelative}"
+            val cmd = buildString {
+                if (partition == MountPartition.DEV) {
+                    val ptsTarget = "$root/${MountPartition.DEV_PTS.mountPointRelative}"
+                    appendLine("if grep -Fq \" $ptsTarget \" /proc/mounts; then umount ${sq(ptsTarget)} 2>/dev/null || umount -l ${sq(ptsTarget)} 2>/dev/null; fi")
+                }
+                appendLine("if grep -Fq \" $target \" /proc/mounts; then umount ${sq(target)} 2>/dev/null || umount -l ${sq(target)} 2>/dev/null; fi")
+                appendLine("echo '__MOUNTS_START__'")
+                appendLine("cat /proc/mounts 2>/dev/null")
+                appendLine("echo '__MOUNTS_END__'")
+            }
+
+            val res = RootManager.execFast(cmd)
+            val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
+            val after = buildMountStatuses(distro, mountedMap).firstOrNull { it.partition == partition }
+            if (after?.isMounted != true) {
+                true to "Unmounted ${partition.displayLabel}"
+            } else {
+                false to "Failed to unmount ${partition.displayLabel}"
+            }
+        }
+
+    /**
+     * Unmounts ALL 6 partitions in strict reverse order in ONE single fast root command!
+     */
+    suspend fun unmountAll(
+        distro: InstalledDistro,
+        killProcessesFirst: Boolean = false
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        if (killProcessesFirst) {
+            killChrootProcesses(distro)
+        }
+        val root = distro.rootfsPath.trimEnd('/')
+        val script = buildString {
+            for (part in MountPartition.unmountOrder) {
+                val target = "$root/${part.mountPointRelative}"
+                appendLine("if grep -Fq \" $target \" /proc/mounts; then umount ${sq(target)} 2>/dev/null || umount -l ${sq(target)} 2>/dev/null; fi")
+            }
+            appendLine("echo '__MOUNTS_START__'")
+            appendLine("cat /proc/mounts 2>/dev/null")
+            appendLine("echo '__MOUNTS_END__'")
+        }
+        val res = RootManager.execFast(script)
+        val mountedMap = parseProcMounts(extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__"))
+        val stillMounted = buildMountStatuses(distro, mountedMap).filter { it.isMounted }
+        if (stillMounted.isEmpty()) {
+            true to "All partitions unmounted"
+        } else {
+            false to "Still mounted: ${stillMounted.joinToString(", ") { it.partition.displayLabel }}"
+        }
+    }
+
+    suspend fun killChrootProcesses(distro: InstalledDistro): Int = withContext(Dispatchers.IO) {
+        val pids = findChrootPids(distro)
+        if (pids.isEmpty()) return@withContext 0
+        val pidStr = pids.joinToString(" ")
+        RootManager.execFast("kill -TERM $pidStr 2>/dev/null; sleep 0.2; kill -KILL $pidStr 2>/dev/null")
+        pids.size
+    }
+
+    // Fast PID lookup using a single ls -l on /proc/<pid>/root (~10ms instead of 400+ readlink forks).
+    suspend fun findChrootPids(distro: InstalledDistro): List<Int> = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val res = RootManager.execFast("ls -l /proc/[0-9]*/root 2>/dev/null")
+        parseChrootPids(res.stdout, root)
+    }
+
+    private fun parseChrootPids(lsOutput: String, rootPath: String): List<Int> {
+        val suffix = "-> $rootPath"
+        val pidRegex = Regex("""/proc/(\d+)/root""")
+        val pids = mutableListOf<Int>()
+        lsOutput.lineSequence().forEach { line ->
+            if (line.endsWith(suffix) || line.contains("$suffix ")) {
+                val m = pidRegex.find(line)
+                val pid = m?.groupValues?.getOrNull(1)?.toIntOrNull()
+                if (pid != null) pids.add(pid)
+            }
+        }
+        return pids.distinct()
+    }
+
+    /**
+     * Instant Distro Detail inspection (~15ms): gathers mounts, os-release, shell, DNS, df, and PIDs
+     * in ONE batched persistent-shell command. Returns cached size immediately (UI loads `du` async).
+     */
+    suspend fun inspectDistroFast(distro: InstalledDistro): DistroDetails = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val script = """
+            if [ -d ${sq(root)} ]; then echo "EXISTS=1"; else echo "EXISTS=0"; fi
+            PRETTY=""
+            if [ -f ${sq("$root/etc/os-release")} ]; then
+                PRETTY="$(grep -E '^PRETTY_NAME=' ${sq("$root/etc/os-release")} | head -n 1 | cut -d= -f2- | tr -d '"')"
+            fi
+            echo "OS_PRETTY=${'$'}PRETTY"
+            SHELL_FOUND=""
+            for s in ${distro.defaultShell} /bin/bash /usr/bin/bash /bin/zsh /bin/ash /bin/sh; do
+                if [ -x ${sq(root)}"${'$'}s" ]; then
+                    SHELL_FOUND="${'$'}s"
+                    break
+                fi
+            done
+            echo "SHELL=${'$'}SHELL_FOUND"
+            DNS="$(grep -E '^\s*nameserver\s+' ${sq("$root/etc/resolv.conf")} 2>/dev/null | awk '{print $2}' | tr '\n' ',' | sed 's/,$//')"
+            echo "DNS=${'$'}DNS"
+            DF_LINE="$(df -k /data 2>/dev/null | tail -n 1)"
+            echo "DF=${'$'}DF_LINE"
+            echo "__MOUNTS_START__"
+            cat /proc/mounts 2>/dev/null
+            echo "__MOUNTS_END__"
+            echo "__PIDS_START__"
+            ls -l /proc/[0-9]*/root 2>/dev/null
+            echo "__PIDS_END__"
+        """.trimIndent()
+
+        val res = RootManager.execFast(script)
+        val out = res.stdout
+
+        val mountsRaw = extractSection(out, "__MOUNTS_START__", "__MOUNTS_END__")
+        val pidsRaw = extractSection(out, "__PIDS_START__", "__PIDS_END__")
+        val headerPart = out.substringBefore("__MOUNTS_START__")
+
+        val map = mutableMapOf<String, String>()
+        headerPart.lineSequence().forEach { line ->
+            val idx = line.indexOf('=')
+            if (idx > 0) {
+                map[line.substring(0, idx).trim()] = line.substring(idx + 1).trim()
+            }
+        }
+
+        val mountedMap = parseProcMounts(mountsRaw)
+        val mounts = buildMountStatuses(distro, mountedMap)
+        val pids = parseChrootPids(pidsRaw, root)
+
+        val exists = map["EXISTS"] == "1"
+        val osPretty = map["OS_PRETTY"].orEmpty().ifBlank { "${distro.name} (${distro.version})" }
+        val detectedShell = map["SHELL"].orEmpty().ifBlank { distro.defaultShell }
+        val dnsList = map["DNS"].orEmpty()
+            .split(',')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        var totalBytes = 0L
+        var usedBytes = 0L
+        var freeBytes = 0L
+        val dfParts = map["DF"].orEmpty().trim().split(Regex("\\s+"))
+        if (dfParts.size >= 4) {
+            totalBytes = (dfParts[1].toLongOrNull() ?: 0L) * 1024L
+            usedBytes = (dfParts[2].toLongOrNull() ?: 0L) * 1024L
+            freeBytes = (dfParts[3].toLongOrNull() ?: 0L) * 1024L
+        }
+        val fraction = if (totalBytes > 0L) {
+            (usedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        val cachedBytes = sizeCacheBytes[root]
+        DistroDetails(
+            distro = distro,
+            mounts = mounts,
+            rootfsSizeBytes = cachedBytes ?: 0L,
+            rootfsSizeFormatted = if (cachedBytes != null) formatBytes(cachedBytes) else "Calculating...",
+            dataPartitionUsed = formatBytes(usedBytes),
+            dataPartitionFree = formatBytes(freeBytes),
+            dataPartitionTotal = formatBytes(totalBytes),
+            dataPartitionUsageFraction = fraction,
+            osReleasePretty = osPretty,
+            detectedShell = detectedShell,
+            dnsServers = dnsList,
+            runningPids = pids,
+            rootfsExists = exists
+        )
+    }
+
+    suspend fun updateDns(distro: InstalledDistro, nameservers: List<String>): Boolean =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            val resolv = "$root/etc/resolv.conf"
+            val content = nameservers
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n") { "nameserver $it" }
+                .ifBlank { "nameserver 8.8.8.8\nnameserver 1.1.1.1" }
+
+            val cmd = """
+                mkdir -p ${sq("$root/etc")}
+                rm -f ${sq(resolv)}
+                cat <<'EOF' > ${sq(resolv)}
+$content
+EOF
+                chmod 644 ${sq(resolv)}
+            """.trimIndent()
+            RootManager.execFast(cmd).isSuccess
+        }
+
+    suspend fun updateDistroShell(distro: InstalledDistro, newShell: String): InstalledDistro {
+        val all = loadInstalledDistros()
+        val updated = distro.copy(defaultShell = newShell.trim().ifBlank { "/bin/sh" })
+        saveInstalledDistros(all.map { if (it.id == distro.id) updated else it })
+        return updated
+    }
+
+    fun buildChrootEntryCommand(distro: InstalledDistro): String {
+        val root = distro.rootfsPath.trimEnd('/')
+        val chrootBin = RootManager.cachedChrootBinary
+        val preferredShell = distro.defaultShell.ifBlank { "/bin/bash" }
+
+        return """
+            ROOTFS=${sq(root)}
+            SHELL_BIN=""
+            for s in ${sq(preferredShell)} /bin/bash /usr/bin/bash /bin/zsh /bin/ash /bin/sh; do
+                if [ -x "${'$'}ROOTFS${'$'}s" ]; then
+                    SHELL_BIN="${'$'}s"
+                    break
+                fi
+            done
+            if [ -z "${'$'}SHELL_BIN" ]; then
+                SHELL_BIN="/bin/sh"
+            fi
+            unset LD_PRELOAD LD_LIBRARY_PATH ANDROID_ROOT ANDROID_DATA ANDROID_ASSETS ANDROID_BOOTLOGO BOOTCLASSPATH DEX2OATBOOTCLASSPATH
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            export HOME="/root"
+            export USER="root"
+            export LOGNAME="root"
+            export TERM="xterm-256color"
+            export COLORTERM="truecolor"
+            export LANG="C.UTF-8"
+            export TMPDIR="/tmp"
+            exec $chrootBin "${'$'}ROOTFS" "${'$'}SHELL_BIN" -l
+        """.trimIndent()
+    }
+
+    suspend fun deleteDistro(distro: InstalledDistro): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            if (!root.startsWith("$BASE_DIR/") || root == BASE_DIR) {
+                return@withContext false to "Refusing unsafe path: $root"
+            }
+
+            unmountAll(distro, killProcessesFirst = true)
+
+            val procMounts = RootManager.execFast("cat /proc/mounts 2>/dev/null").stdout
+            val remaining = procMounts.lineSequence().filter { line ->
+                val target = line.split(' ').getOrNull(1).orEmpty()
+                target == root || target.startsWith("$root/")
+            }.toList()
+
+            if (remaining.isNotEmpty()) {
+                return@withContext false to "Safety abort: ${remaining.size} active mount(s) remain under $root. Unmount or reboot first."
+            }
+
+            val rmRes = RootManager.exec("rm -rf ${sq(root)}", timeoutMs = 60_000L)
+            if (!rmRes.isSuccess) {
+                return@withContext false to "Failed to delete rootfs: ${rmRes.combinedOutput}"
+            }
+
+            sizeCacheBytes.remove(root)
+            val current = loadInstalledDistros().filterNot { it.id == distro.id }
+            saveInstalledDistros(current)
+            true to "${distro.name} deleted"
+        }
+
+    suspend fun installFromCatalog(
+        context: Context,
+        item: DistroCatalogItem,
+        customName: String,
+        onProgress: (InstallProgress) -> Unit
+    ): InstalledDistro? = withContext(Dispatchers.IO) {
+        val logs = mutableListOf<String>()
+        fun emit(
+            stage: String,
+            detail: String,
+            progress: Float?,
+            log: String? = null,
+            complete: Boolean = false,
+            error: Boolean = false,
+            distro: InstalledDistro? = null
+        ) {
+            if (log != null) logs.add(log)
+            onProgress(
+                InstallProgress(
+                    stage = stage,
+                    detail = detail,
+                    progress = progress,
+                    logLines = logs.toList(),
+                    isComplete = complete,
+                    isError = error,
+                    installedDistro = distro
+                )
+            )
+        }
+
+        try {
+            ensureBaseDir()
+            val existing = loadInstalledDistros()
+            val displayName = customName.trim().ifBlank { item.name }
+            val id = generateUniqueId(displayName, existing)
+            val rootfsPath = "$BASE_DIR/$id"
+
+            emit("Resolving Mirror", "Looking up latest ARM64 rootfs for ${item.name}...", null, "-> Resolving latest ARM64 rootfs URL for ${item.name}")
+            val resolvedUrl = resolveDownloadUrl(item.downloadSource)
+            emit("Downloading RootFS", resolvedUrl.substringAfterLast('/'), 0f, "-> URL: $resolvedUrl")
+
+            val fileName = resolvedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "$id-rootfs.tar.gz" }
+            val cacheDir = File(context.cacheDir, "chlinux_dl").apply { mkdirs() }
+            val archiveFile = File(cacheDir, fileName)
+
+            downloadFileWithProgress(resolvedUrl, archiveFile) { downloaded, total ->
+                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                val detail = if (total > 0L) {
+                    "${formatBytes(downloaded)} / ${formatBytes(total)} (${((frac ?: 0f) * 100).toInt()}%)"
+                } else {
+                    "${formatBytes(downloaded)} downloaded"
+                }
+                emit("Downloading RootFS", detail, frac)
+            }
+            emit("Downloading RootFS", "Download complete (${formatBytes(archiveFile.length())})", 1f, "-> Downloaded ${formatBytes(archiveFile.length())}")
+
+            val installed = extractAndBootstrap(
+                archiveFile = archiveFile,
+                id = id,
+                displayName = displayName,
+                distroType = item.id,
+                version = item.version,
+                rootfsPath = rootfsPath,
+                defaultShell = item.defaultShell,
+                packageManager = item.packageManager,
+                badgeText = item.badgeText,
+                accentColorHex = item.accentColorHex,
+                emit = ::emit
+            )
+
+            archiveFile.delete()
+            installed
+        } catch (t: Throwable) {
+            emit(
+                "Installation Failed",
+                t.message ?: t::class.java.simpleName,
+                null,
+                "!! ERROR: ${t.message ?: t::class.java.simpleName}",
+                error = true
+            )
+            null
+        }
+    }
+
+    suspend fun installFromLocalOrCustomUrl(
+        context: Context,
+        sourcePathOrUrl: String,
+        customName: String,
+        onProgress: (InstallProgress) -> Unit
+    ): InstalledDistro? = withContext(Dispatchers.IO) {
+        val logs = mutableListOf<String>()
+        fun emit(
+            stage: String,
+            detail: String,
+            progress: Float?,
+            log: String? = null,
+            complete: Boolean = false,
+            error: Boolean = false,
+            distro: InstalledDistro? = null
+        ) {
+            if (log != null) logs.add(log)
+            onProgress(
+                InstallProgress(
+                    stage = stage,
+                    detail = detail,
+                    progress = progress,
+                    logLines = logs.toList(),
+                    isComplete = complete,
+                    isError = error,
+                    installedDistro = distro
+                )
+            )
+        }
+
+        try {
+            ensureBaseDir()
+            val trimmed = sourcePathOrUrl.trim()
+            if (trimmed.isBlank()) throw IllegalArgumentException("Local file path or URL cannot be empty")
+
+            val existing = loadInstalledDistros()
+            val displayName = customName.trim().ifBlank { "Custom Linux" }
+            val id = generateUniqueId(displayName, existing)
+            val rootfsPath = "$BASE_DIR/$id"
+
+            val archiveFile: File
+            var deleteAfter = false
+
+            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
+                emit("Downloading RootFS", trimmed, 0f, "-> Downloading custom URL: $trimmed")
+                val fileName = trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "$id-rootfs.tar.gz" }
+                val cacheDir = File(context.cacheDir, "chlinux_dl").apply { mkdirs() }
+                archiveFile = File(cacheDir, fileName)
+                deleteAfter = true
+                downloadFileWithProgress(trimmed, archiveFile) { downloaded, total ->
+                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    val detail = if (total > 0L) {
+                        "${formatBytes(downloaded)} / ${formatBytes(total)}"
+                    } else {
+                        "${formatBytes(downloaded)} downloaded"
+                    }
+                    emit("Downloading RootFS", detail, frac)
+                }
+                emit("Downloading RootFS", "Download complete (${formatBytes(archiveFile.length())})", 1f, "-> Download complete")
+            } else {
+                emit("Checking Local Archive", trimmed, null, "-> Checking local rootfs file: $trimmed")
+                val checkRes = RootManager.execFast("test -f ${sq(trimmed)} && echo OK || echo MISSING")
+                if (!checkRes.stdout.contains("OK")) {
+                    throw IllegalArgumentException("RootFS archive not found: $trimmed")
+                }
+                archiveFile = File(trimmed)
+            }
+
+            val installed = extractAndBootstrap(
+                archiveFile = archiveFile,
+                id = id,
+                displayName = displayName,
+                distroType = "custom",
+                version = "Custom ARM64",
+                rootfsPath = rootfsPath,
+                defaultShell = "/bin/bash",
+                packageManager = "unknown",
+                badgeText = "CUS",
+                accentColorHex = 0xFF10B981,
+                emit = ::emit
+            )
+
+            if (deleteAfter) archiveFile.delete()
+            installed
+        } catch (t: Throwable) {
+            emit(
+                "Installation Failed",
+                t.message ?: t::class.java.simpleName,
+                null,
+                "!! ERROR: ${t.message ?: t::class.java.simpleName}",
+                error = true
+            )
+            null
+        }
+    }
+
+    private suspend fun extractAndBootstrap(
+        archiveFile: File,
+        id: String,
+        displayName: String,
+        distroType: String,
+        version: String,
+        rootfsPath: String,
+        defaultShell: String,
+        packageManager: String,
+        badgeText: String,
+        accentColorHex: Long,
+        emit: (String, String, Float?, String?, Boolean, Boolean, InstalledDistro?) -> Unit
+    ): InstalledDistro {
+        emit("Preparing Directory", rootfsPath, null, "-> Creating rootfs directory: $rootfsPath", false, false, null)
+        val mkRes = RootManager.exec("rm -rf ${sq(rootfsPath)} && mkdir -p ${sq(rootfsPath)} && chmod 755 ${sq(rootfsPath)}")
+        if (!mkRes.isSuccess) {
+            throw RuntimeException("Failed to create rootfs directory: ${mkRes.combinedOutput}")
+        }
+
+        emit("Extracting RootFS", "Extracting Linux archive with root permissions...", null, "-> Extracting ${archiveFile.name} into $rootfsPath", false, false, null)
+        extractArchiveAsRoot(archiveFile, rootfsPath) { line ->
+            emit("Extracting RootFS", line, null, "   $line", false, false, null)
+        }
+
+        val flattenScript = """
+            if [ ! -d ${sq("$rootfsPath/bin")} ] && [ ! -d ${sq("$rootfsPath/usr")} ] && [ ! -d ${sq("$rootfsPath/etc")} ]; then
+                SUB=""
+                COUNT=0
+                for d in ${sq(rootfsPath)}/*; do
+                    [ -d "${'$'}d" ] || continue
+                    COUNT=$((COUNT + 1))
+                    SUB="${'$'}d"
+                done
+                if [ "${'$'}COUNT" -eq 1 ] && [ -n "${'$'}SUB" ]; then
+                    if [ -d "${'$'}SUB/etc" ] || [ -d "${'$'}SUB/usr" ] || [ -d "${'$'}SUB/bin" ]; then
+                        mv "${'$'}SUB"/* "${'$'}SUB"/.[!.]* ${sq(rootfsPath)}/ 2>/dev/null || true
+                        rmdir "${'$'}SUB" 2>/dev/null || true
+                        echo "FLATTENED:${'$'}SUB"
+                    fi
+                fi
+            fi
+        """.trimIndent()
+        val flatRes = RootManager.execFast(flattenScript)
+        if (flatRes.stdout.contains("FLATTENED:")) {
+            emit("Preparing RootFS", "Normalized nested rootfs layout...", null, "-> Flattened nested rootfs directory", false, false, null)
+        }
+
+        emit("Configuring System", "Setting up mountpoints, DNS, hosts, and Android network groups...", null, "-> Configuring mountpoints (dev, dev/pts, proc, sys, system, sdcard) & DNS", false, false, null)
+        val bootstrapScript = """
+            ROOT=${sq(rootfsPath)}
+            mkdir -p "${'$'}ROOT/dev" "${'$'}ROOT/dev/pts" "${'$'}ROOT/proc" "${'$'}ROOT/sys" "${'$'}ROOT/system" "${'$'}ROOT/sdcard" "${'$'}ROOT/tmp" "${'$'}ROOT/root" "${'$'}ROOT/etc"
+            chmod 1777 "${'$'}ROOT/tmp"
+
+            rm -f "${'$'}ROOT/etc/resolv.conf"
+            cat <<'EOF' > "${'$'}ROOT/etc/resolv.conf"
+nameserver 8.8.8.8
+nameserver 1.1.1.1
+EOF
+            chmod 644 "${'$'}ROOT/etc/resolv.conf"
+
+            if ! grep -q "127.0.0.1" "${'$'}ROOT/etc/hosts" 2>/dev/null; then
+                cat <<'EOF' > "${'$'}ROOT/etc/hosts"
+127.0.0.1 localhost $id
+::1 localhost ip6-localhost ip6-loopback
+EOF
+            fi
+
+            echo ${sq(id)} > "${'$'}ROOT/etc/hostname"
+
+            if [ -f "${'$'}ROOT/etc/group" ]; then
+                grep -q '^aid_inet:' "${'$'}ROOT/etc/group" || echo 'aid_inet:x:3003:root' >> "${'$'}ROOT/etc/group"
+                grep -q '^aid_net_raw:' "${'$'}ROOT/etc/group" || echo 'aid_net_raw:x:3004:root' >> "${'$'}ROOT/etc/group"
+                grep -q '^aid_net_admin:' "${'$'}ROOT/etc/group" || echo 'aid_net_admin:x:3005:root' >> "${'$'}ROOT/etc/group"
+            fi
+
+            if [ -d "${'$'}ROOT/etc/apt/apt.conf.d" ]; then
+                echo 'APT::Sandbox::User "root";' > "${'$'}ROOT/etc/apt/apt.conf.d/99chlinux"
+            fi
+
+            SHELL_FOUND=""
+            for s in ${sq(defaultShell)} /bin/bash /usr/bin/bash /bin/zsh /bin/ash /bin/sh; do
+                if [ -x "${'$'}ROOT${'$'}s" ]; then
+                    SHELL_FOUND="${'$'}s"
+                    break
+                fi
+            done
+            echo "DETECTED_SHELL=${'$'}SHELL_FOUND"
+        """.trimIndent()
+        val bootRes = RootManager.execFast(bootstrapScript)
+        val detectedShell = bootRes.stdout.lineSequence()
+            .firstOrNull { it.startsWith("DETECTED_SHELL=") }
+            ?.substringAfter("DETECTED_SHELL=")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: defaultShell
+
+        val installed = InstalledDistro(
+            id = id,
+            name = displayName,
+            distroType = distroType,
+            version = version,
+            rootfsPath = rootfsPath,
+            arch = "aarch64",
+            defaultShell = detectedShell,
+            packageManager = packageManager,
+            badgeText = badgeText,
+            accentColorHex = accentColorHex,
+            installedAt = System.currentTimeMillis()
+        )
+
+        val updatedList = loadInstalledDistros() + installed
+        saveInstalledDistros(updatedList)
+
+        emit("Mounting Partitions", "Mounting dev, dev/pts, proc, sys, system, sdcard...", null, "-> Mounting 6 required chroot partitions...", false, false, null)
+        val (mountOk, mountMsg) = mountAll(installed)
+        emit(
+            "Installation Complete",
+            if (mountOk) "$displayName is ready!" else "Installed (mount notice: $mountMsg)",
+            1f,
+            if (mountOk) "-> All 6 partitions mounted successfully!" else "-> Installed with mount notice: $mountMsg",
+            true,
+            false,
+            installed
+        )
+        return installed
+    }
+
+    private suspend fun extractArchiveAsRoot(
+        archiveFile: File,
+        rootfsPath: String,
+        onStatus: (String) -> Unit
+    ) {
+        val lower = archiveFile.name.lowercase(Locale.US)
+        val bb = RootManager.cachedBusyBox
+        val tarBin = if (bb != null) "$bb tar" else "tar"
+        val archivePath = archiveFile.absolutePath
+
+        if (lower.endsWith(".tar.xz") || lower.endsWith(".txz")) {
+            val nativeTest = RootManager.execFast(
+                """
+                if [ -n "${bb.orEmpty()}" ] && ${bb.orEmpty()} xzcat --help >/dev/null 2>&1; then
+                    echo "BB_XZ"
+                elif command -v xz >/dev/null 2>&1; then
+                    echo "SYS_XZ"
+                else
+                    echo "JAVA_XZ"
+                fi
+                """.trimIndent()
+            ).stdout.trim()
+
+            when {
+                nativeTest.contains("BB_XZ") && bb != null -> {
+                    onStatus("Extracting .tar.xz via BusyBox xzcat + tar...")
+                    val res = RootManager.exec(
+                        "$bb xzcat ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L
+                    )
+                    if (res.isSuccess) return
+                    onStatus("BusyBox xzcat failed (${res.exitCode}), falling back to pure-Java XZ...")
+                }
+
+                nativeTest.contains("SYS_XZ") -> {
+                    onStatus("Extracting .tar.xz via xz + tar...")
+                    val res = RootManager.exec(
+                        "xz -dc ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L
+                    )
+                    if (res.isSuccess) return
+                    onStatus("System xz failed (${res.exitCode}), falling back to pure-Java XZ...")
+                }
+            }
+
+            onStatus("Decompressing XZ stream -> root tar...")
+            pipeStreamToRootTar(
+                inputStreamProvider = { XZInputStream(BufferedInputStream(FileInputStream(archiveFile), 65536)) },
+                tarBin = tarBin,
+                rootfsPath = rootfsPath
+            )
+            return
+        }
+
+        if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
+            onStatus("Extracting .tar.gz with root tar...")
+            val res = RootManager.exec(
+                "$tarBin -xzpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
+                timeoutMs = 300_000L
+            )
+            if (res.isSuccess) return
+            onStatus("Direct tar -xzpf failed (${res.exitCode}), piping GZIP -> root tar...")
+            pipeStreamToRootTar(
+                inputStreamProvider = { GZIPInputStream(BufferedInputStream(FileInputStream(archiveFile), 65536)) },
+                tarBin = tarBin,
+                rootfsPath = rootfsPath
+            )
+            return
+        }
+
+        if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2")) {
+            onStatus("Extracting .tar.bz2 with root tar...")
+            val res = RootManager.exec(
+                "$tarBin -xjpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
+                timeoutMs = 300_000L
+            )
+            if (!res.isSuccess) {
+                throw RuntimeException("Failed to extract .tar.bz2: ${res.combinedOutput}")
+            }
+            return
+        }
+
+        onStatus("Extracting archive with root tar...")
+        val res = RootManager.exec(
+            "$tarBin -xpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
+            timeoutMs = 300_000L
+        )
+        if (!res.isSuccess) {
+            throw RuntimeException("Failed to extract archive: ${res.combinedOutput}")
+        }
+    }
+
+    private fun pipeStreamToRootTar(
+        inputStreamProvider: () -> InputStream,
+        tarBin: String,
+        rootfsPath: String
+    ) {
+        val suBin = RootManager.cachedSuPath
+        val process = ProcessBuilder(
+            suBin,
+            "-c",
+            "$tarBin -xpf - -C ${sq(rootfsPath)}"
+        ).redirectErrorStream(true).start()
+
+        val errOutput = StringBuilder()
+        val readerThread = Thread {
+            try {
+                process.inputStream.bufferedReader().use { br ->
+                    var line: String?
+                    while (br.readLine().also { line = it } != null) {
+                        errOutput.append(line).append('\n')
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
+        readerThread.start()
+
+        try {
+            inputStreamProvider().use { input ->
+                BufferedOutputStream(process.outputStream, 65536).use { out ->
+                    val buffer = ByteArray(65536)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                    out.flush()
+                }
+            }
+        } finally {
+            readerThread.join(5000)
+        }
+
+        val exitCode = process.waitFor()
+        if (exitCode != 0) {
+            throw RuntimeException("Root tar extraction failed (exit $exitCode): ${errOutput.toString().take(400)}")
+        }
+    }
+
+    private fun resolveDownloadUrl(source: DownloadSource): String {
+        return when (source) {
+            is DownloadSource.DirectUrl -> source.url
+
+            is DownloadSource.AlpineLatest -> {
+                try {
+                    val yaml = fetchText("https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml")
+                    val match = Regex("""file:\s*(alpine-minirootfs-[0-9.]+-aarch64\.tar\.gz)""").find(yaml)
+                    val file = match?.groupValues?.getOrNull(1)
+                    if (!file.isNullOrBlank()) {
+                        "https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/$file"
+                    } else {
+                        source.fallbackUrl
+                    }
+                } catch (_: Throwable) {
+                    source.fallbackUrl
+                }
+            }
+
+            is DownloadSource.UbuntuBaseLatest -> {
+                try {
+                    val html = fetchText(source.releaseDirUrl)
+                    val files = Regex("""ubuntu-base-[0-9.]+-base-arm64\.tar\.gz""")
+                        .findAll(html)
+                        .map { it.value }
+                        .distinct()
+                        .sorted()
+                        .toList()
+                    val latest = files.lastOrNull()
+                    if (!latest.isNullOrBlank()) {
+                        source.releaseDirUrl.trimEnd('/') + "/" + latest
+                    } else {
+                        source.fallbackUrl
+                    }
+                } catch (_: Throwable) {
+                    source.fallbackUrl
+                }
+            }
+
+            is DownloadSource.LxcLatest -> {
+                val html = fetchText(source.baseDirUrl)
+                val dirs = Regex("""([0-9]{8}_[0-9]{2}:[0-9]{2})""")
+                    .findAll(html)
+                    .map { it.groupValues[1] }
+                    .distinct()
+                    .sorted()
+                    .toList()
+                val latestDir = dirs.lastOrNull()
+                    ?: throw RuntimeException("No latest build found at ${source.baseDirUrl}")
+                source.baseDirUrl.trimEnd('/') + "/" + latestDir + "/rootfs.tar.xz"
+            }
+
+            is DownloadSource.VoidLatest -> {
+                try {
+                    val html = fetchText(source.baseDirUrl)
+                    val files = Regex("""void-aarch64-ROOTFS-[0-9]+\.tar\.xz""")
+                        .findAll(html)
+                        .map { it.value }
+                        .distinct()
+                        .sorted()
+                        .toList()
+                    val latest = files.lastOrNull()
+                    if (!latest.isNullOrBlank()) {
+                        source.baseDirUrl.trimEnd('/') + "/" + latest
+                    } else {
+                        source.fallbackUrl
+                    }
+                } catch (_: Throwable) {
+                    source.fallbackUrl
+                }
+            }
+        }
+    }
+
+    private fun openConnectionFollowingRedirects(urlStr: String, maxRedirects: Int = 6): HttpURLConnection {
+        var currentUrl = urlStr
+        repeat(maxRedirects) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 20_000
+                readTimeout = 60_000
+                setRequestProperty("User-Agent", "ChLinux/1.0 (Android; ARM64)")
+            }
+            val code = conn.responseCode
+            if (code in listOf(301, 302, 303, 307, 308)) {
+                val loc = conn.getHeaderField("Location")
+                conn.disconnect()
+                if (loc.isNullOrBlank()) {
+                    throw RuntimeException("HTTP redirect $code missing Location header")
+                }
+                currentUrl = URL(URL(currentUrl), loc).toString()
+            } else {
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw RuntimeException("HTTP $code while accessing $currentUrl")
+                }
+                return conn
+            }
+        }
+        throw RuntimeException("Too many redirects while downloading $urlStr")
+    }
+
+    private fun fetchText(urlStr: String): String {
+        val conn = openConnectionFollowingRedirects(urlStr)
+        return try {
+            conn.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun downloadFileWithProgress(
+        urlStr: String,
+        destFile: File,
+        onProgress: (downloaded: Long, total: Long) -> Unit
+    ) {
+        val conn = openConnectionFollowingRedirects(urlStr)
+        try {
+            val total = conn.contentLengthLong
+            var downloaded = 0L
+            var lastEmitTime = 0L
+            BufferedInputStream(conn.inputStream, 65536).use { input ->
+                FileOutputStream(destFile).use { output ->
+                    val buf = ByteArray(32768)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        outWrite(output, buf, n)
+                        downloaded += n
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitTime >= 150L) {
+                            lastEmitTime = now
+                            onProgress(downloaded, total)
+                        }
+                    }
+                    output.flush()
+                }
+            }
+            onProgress(downloaded, total)
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun outWrite(output: FileOutputStream, buf: ByteArray, n: Int) {
+        output.write(buf, 0, n)
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "0 B"
+        val kb = 1024.0
+        val mb = kb * 1024.0
+        val gb = mb * 1024.0
+        return when {
+            bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
+            bytes >= mb -> String.format(Locale.US, "%.1f MB", bytes / mb)
+            bytes >= kb -> String.format(Locale.US, "%.0f KB", bytes / kb)
+            else -> "$bytes B"
+        }
+    }
+}

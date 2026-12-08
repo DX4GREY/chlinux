@@ -1,0 +1,1 @@
+-keep class com.chlinux.app.jni.NativePty { *; }

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Letter C (x: 24..42, y: 41..67) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M42,46 L42,41 L30,41 C26.7,41 24,43.7 24,47 L24,61 C24,64.3 26.7,67 30,67 L42,67 L42,62 L30.8,62 C29.8,62 29,61.2 29,60.2 L29,47.8 C29,46.8 29.8,46 30.8,46 Z" />
+    <!-- Letter H (x: 47..65, y: 41..67) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M47,41 L52,41 L52,51.5 L60,51.5 L60,41 L65,41 L65,67 L60,67 L60,56.5 L52,56.5 L52,67 L47,67 Z" />
+    <!-- Underscore _ (x: 69..84, y: 62..67) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M69,62 L84,62 L84,67 L69,67 Z" />
+</vector>
