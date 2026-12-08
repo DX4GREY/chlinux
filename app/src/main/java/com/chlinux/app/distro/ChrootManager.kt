@@ -60,9 +60,22 @@ object ChrootManager {
                                 CustomMount(
                                     id = cmObj.optString("id").ifBlank { UUID.randomUUID().toString() },
                                     hostSource = src,
-                                    chrootTarget = tgt
+                                    chrootTarget = tgt,
+                                    readOnly = cmObj.optBoolean("readOnly", false)
                                 )
                             )
+                        }
+                    }
+                }
+
+                val customEnvVars = linkedMapOf<String, String>()
+                val envObj = obj.optJSONObject("customEnvVars")
+                if (envObj != null) {
+                    val keys = envObj.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next().trim()
+                        if (k.isNotEmpty()) {
+                            customEnvVars[k] = envObj.optString(k, "")
                         }
                     }
                 }
@@ -82,6 +95,7 @@ object ChrootManager {
                         accentColorHex = obj.optLong("accentColorHex", 0xFF38BDF8),
                         installedAt = obj.optLong("installedAt", System.currentTimeMillis()),
                         customMounts = customMounts,
+                        customEnvVars = customEnvVars,
                         startupScript = obj.optString("startupScript", ""),
                         autoRunStartupOnMount = obj.optBoolean("autoRunStartupOnMount", false),
                         autoMountOnBoot = obj.optBoolean("autoMountOnBoot", false)
@@ -110,8 +124,13 @@ object ChrootManager {
                         put("id", cm.id)
                         put("hostSource", cm.hostSource)
                         put("chrootTarget", cm.chrootTarget)
+                        put("readOnly", cm.readOnly)
                     }
                 )
+            }
+            val envObj = JSONObject()
+            for ((k, v) in d.customEnvVars) {
+                envObj.put(k, v)
             }
             val obj = JSONObject().apply {
                 put("id", d.id)
@@ -127,6 +146,7 @@ object ChrootManager {
                 put("accentColorHex", d.accentColorHex)
                 put("installedAt", d.installedAt)
                 put("customMounts", cmArr)
+                put("customEnvVars", envObj)
                 put("startupScript", d.startupScript)
                 put("autoRunStartupOnMount", d.autoRunStartupOnMount)
                 put("autoMountOnBoot", d.autoMountOnBoot)
@@ -366,11 +386,17 @@ CHLINUX_META_EOF
         val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
         val target = "$root/$rel"
         val src = cm.hostSource.trim()
+        val roLine = if (cm.readOnly) {
+            "mount -o remount,ro,bind ${sq(target)} 2>/dev/null || mount -o remount,ro ${sq(target)} 2>/dev/null || true"
+        } else {
+            ""
+        }
         return """
             if [ -e ${sq(src)} ]; then
                 mkdir -p ${sq(target)}
                 if ! grep -Fq " $target " /proc/mounts; then
                     mount --bind ${sq(src)} ${sq(target)} || mount -o bind ${sq(src)} ${sq(target)}
+                    $roLine
                     mount --make-rslave ${sq(target)} 2>/dev/null || mount --make-private ${sq(target)} 2>/dev/null || true
                 fi
             fi
@@ -445,7 +471,8 @@ CHLINUX_META_EOF
     suspend fun addCustomMount(
         distro: InstalledDistro,
         hostSource: String,
-        chrootTarget: String
+        chrootTarget: String,
+        readOnly: Boolean = false
     ): Pair<InstalledDistro, Pair<Boolean, String>> {
         val cleanSrc = hostSource.trim().trimEnd('/').ifEmpty { "/" }
         val cleanTgt = chrootTarget.trim().trimStart('/').trimEnd('/')
@@ -459,10 +486,12 @@ CHLINUX_META_EOF
         val newMount = CustomMount(
             id = UUID.randomUUID().toString().take(8),
             hostSource = cleanSrc,
-            chrootTarget = cleanTgt
+            chrootTarget = cleanTgt,
+            readOnly = readOnly
         )
         val updated = updateDistroRecord(distro.copy(customMounts = distro.customMounts + newMount))
-        return updated to (true to "Added custom mount $cleanSrc -> /$cleanTgt")
+        val modeTag = if (readOnly) " (read-only)" else ""
+        return updated to (true to "Added custom mount $cleanSrc -> /$cleanTgt$modeTag")
     }
 
     suspend fun removeCustomMount(
@@ -642,6 +671,9 @@ CHLINUX_META_EOF
             echo "__PIDS_START__"
             ls -l /proc/[0-9]*/root 2>/dev/null
             echo "__PIDS_END__"
+            echo "__PORTS_START__"
+            ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || true
+            echo "__PORTS_END__"
         """.trimIndent()
 
         val res = RootManager.execFast(script)
@@ -649,6 +681,7 @@ CHLINUX_META_EOF
 
         val mountsRaw = extractSection(out, "__MOUNTS_START__", "__MOUNTS_END__")
         val pidsRaw = extractSection(out, "__PIDS_START__", "__PIDS_END__")
+        val portsRaw = extractSection(out, "__PORTS_START__", "__PORTS_END__")
         val headerPart = out.substringBefore("__MOUNTS_START__")
 
         val map = mutableMapOf<String, String>()
@@ -663,6 +696,7 @@ CHLINUX_META_EOF
         val mounts = buildMountStatuses(distro, mountedMap)
         val customMountStatuses = buildCustomMountStatuses(distro, mountedMap)
         val pids = parseChrootPids(pidsRaw, root)
+        val listeningPorts = parseListeningPorts(portsRaw, pids.toSet())
 
         val exists = map["EXISTS"] == "1"
         val osPretty = map["OS_PRETTY"].orEmpty().ifBlank { "${distro.name} (${distro.version})" }
@@ -711,8 +745,58 @@ CHLINUX_META_EOF
             localIpAddress = localIp,
             dnsServers = dnsList,
             runningPids = pids,
+            listeningPorts = listeningPorts,
             rootfsExists = exists
         )
+    }
+
+    private fun parseListeningPorts(raw: String, chrootPids: Set<Int>): List<ListeningPort> {
+        if (raw.isBlank() || chrootPids.isEmpty()) return emptyList()
+        val results = mutableListOf<ListeningPort>()
+        val seenPorts = mutableSetOf<Int>()
+        val ssPidRegex = Regex("""users:\(\("([^"]+)",pid=(\d+)""")
+        val netstatPidRegex = Regex("""(\d+)/([^\s]+)""")
+
+        raw.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            if (!trimmed.contains("LISTEN")) return@forEach
+
+            var procName = ""
+            var pid: Int? = null
+            val ssMatch = ssPidRegex.find(trimmed)
+            if (ssMatch != null) {
+                procName = ssMatch.groupValues[1]
+                pid = ssMatch.groupValues[2].toIntOrNull()
+            } else {
+                val nsMatch = netstatPidRegex.find(trimmed)
+                if (nsMatch != null) {
+                    pid = nsMatch.groupValues[1].toIntOrNull()
+                    procName = nsMatch.groupValues[2]
+                }
+            }
+
+            if (pid == null || pid !in chrootPids) return@forEach
+
+            val tokens = trimmed.split(Regex("\\s+"))
+            val addrToken = tokens.firstOrNull { tok ->
+                tok.contains(':') && !tok.startsWith("users:") && tok != "LISTEN"
+            } ?: return@forEach
+
+            val portStr = addrToken.substringAfterLast(':')
+            val port = portStr.toIntOrNull() ?: return@forEach
+            if (port <= 0 || port in seenPorts) return@forEach
+
+            seenPorts.add(port)
+            val bindAddr = addrToken.substringBeforeLast(':').ifBlank { "*" }
+            results.add(
+                ListeningPort(
+                    port = port,
+                    address = bindAddr,
+                    processName = procName.ifBlank { "pid $pid" }
+                )
+            )
+        }
+        return results.sortedBy { it.port }
     }
 
     suspend fun updateDns(distro: InstalledDistro, nameservers: List<String>): Boolean =
@@ -813,6 +897,255 @@ EOF
         return updateDistroRecord(distro.copy(autoMountOnBoot = enabled))
     }
 
+    suspend fun updateDistroIdentity(
+        distro: InstalledDistro,
+        newName: String,
+        newBadge: String
+    ): InstalledDistro {
+        val cleanName = newName.trim().ifBlank { distro.name }
+        val cleanBadge = newBadge.trim()
+            .uppercase(Locale.US)
+            .replace(Regex("[^A-Z0-9]"), "")
+            .take(4)
+            .ifBlank { distro.badgeText }
+        return updateDistroRecord(distro.copy(name = cleanName, badgeText = cleanBadge))
+    }
+
+    suspend fun updateCustomEnvVars(
+        distro: InstalledDistro,
+        envVars: Map<String, String>
+    ): InstalledDistro {
+        val sanitized = linkedMapOf<String, String>()
+        val keyRegex = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+        for ((k, v) in envVars) {
+            val cleanKey = k.trim()
+            if (keyRegex.matches(cleanKey)) {
+                sanitized[cleanKey] = v
+            }
+        }
+        return updateDistroRecord(distro.copy(customEnvVars = sanitized))
+    }
+
+    suspend fun enableTermuxX11Bridge(
+        distro: InstalledDistro
+    ): Pair<InstalledDistro, Pair<Boolean, String>> = withContext(Dispatchers.IO) {
+        val x11Host = "/data/data/com.termux/files/usr/tmp/.X11-unix"
+        val x11Target = "tmp/.X11-unix"
+        var updated = distro
+
+        val hasMount = updated.customMounts.any {
+            it.chrootTarget.trimStart('/').trimEnd('/') == x11Target
+        }
+        if (!hasMount) {
+            val newMount = CustomMount(
+                id = UUID.randomUUID().toString().take(8),
+                hostSource = x11Host,
+                chrootTarget = x11Target,
+                readOnly = false
+            )
+            updated = updated.copy(customMounts = updated.customMounts + newMount)
+        }
+
+        val mergedEnv = linkedMapOf<String, String>().apply {
+            putAll(updated.customEnvVars)
+            put("DISPLAY", ":0")
+            put("PULSE_SERVER", "127.0.0.1")
+        }
+        updated = updateDistroRecord(updated.copy(customEnvVars = mergedEnv))
+
+        val root = updated.rootfsPath.trimEnd('/')
+        val cmd = """
+            mkdir -p ${sq(x11Host)} 2>/dev/null || true
+            chmod 1777 ${sq(x11Host)} 2>/dev/null || true
+            mkdir -p ${sq("$root/tmp/.X11-unix")} 2>/dev/null || true
+            chmod 1777 ${sq("$root/tmp")} ${sq("$root/tmp/.X11-unix")} 2>/dev/null || true
+            if grep -Fq " $root/proc " /proc/mounts; then
+                if [ -d ${sq(x11Host)} ] && ! grep -Fq " $root/$x11Target " /proc/mounts; then
+                    mount --bind ${sq(x11Host)} ${sq("$root/$x11Target")} 2>/dev/null || true
+                    mount --make-rslave ${sq("$root/$x11Target")} 2>/dev/null || true
+                fi
+            fi
+        """.trimIndent()
+        RootManager.execFast(cmd)
+        updated to (true to "Termux-X11 bridge configured (DISPLAY=:0, /tmp/.X11-unix)")
+    }
+
+    suspend fun controlVncServer(
+        distro: InstalledDistro,
+        start: Boolean
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val chrootBin = RootManager.cachedChrootBinary
+        val envExports = buildEnvExportLines(distro)
+        val inner = if (start) {
+            """
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            export HOME="/root"
+            export USER="root"
+            export LANG="C.UTF-8"
+            $envExports
+            if command -v vncserver >/dev/null 2>&1; then
+                vncserver :1 -localhost no -geometry 1280x720 2>&1 || vncserver :1 2>&1
+            elif command -v tigervncserver >/dev/null 2>&1; then
+                tigervncserver :1 -localhost no -geometry 1280x720 2>&1 || tigervncserver :1 2>&1
+            else
+                echo "No VNC server installed. Install tigervnc-standalone-server or tightvncserver first."
+                exit 127
+            fi
+            """.trimIndent()
+        } else {
+            """
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            export HOME="/root"
+            export USER="root"
+            vncserver -kill :1 2>&1 || tigervncserver -kill :1 2>&1 || pkill -f 'Xvnc|Xtightvnc|Xtigervnc' 2>&1 || true
+            echo "VNC server :1 stopped"
+            """.trimIndent()
+        }
+        val res = RootManager.exec(
+            "$chrootBin ${sq(root)} /bin/sh -c ${sq(inner)}",
+            timeoutMs = 20_000L
+        )
+        val out = res.combinedOutput.take(260)
+        if (res.isSuccess) {
+            true to (if (start) "VNC :1 started (port 5901)\n$out".trim() else "VNC :1 stopped")
+        } else {
+            false to out.ifBlank { "VNC command failed (exit ${res.exitCode})" }
+        }
+    }
+
+    suspend fun cloneDistro(
+        source: InstalledDistro,
+        newName: String,
+        onProgress: (String) -> Unit
+    ): Pair<InstalledDistro?, Pair<Boolean, String>> = withContext(Dispatchers.IO) {
+        val cleanName = newName.trim().ifBlank { "${source.name} Copy" }
+        val existing = loadInstalledDistros()
+        val newId = generateUniqueId(cleanName, existing)
+        val srcRoot = source.rootfsPath.trimEnd('/')
+        val dstRoot = "$BASE_DIR/$newId"
+
+        val bb = RootManager.cachedBusyBox
+        val tarBin = if (bb != null) "$bb tar" else "tar"
+
+        val excludes = mutableListOf(
+            "./dev", "./dev/*", "./proc", "./proc/*", "./sys", "./sys/*",
+            "./system", "./system/*", "./sdcard", "./sdcard/*"
+        )
+        for (cm in source.customMounts) {
+            val rel = cm.chrootTarget.trimStart('/').trimEnd('/')
+            if (rel.isNotBlank()) {
+                excludes.add("./$rel")
+                excludes.add("./$rel/*")
+            }
+        }
+        val excludeArgs = excludes.joinToString(" ") { "--exclude=${sq(it)}" }
+
+        onProgress("Cloning ${source.name} to $cleanName...")
+        val cmd = """
+            mkdir -p ${sq(dstRoot)}
+            ($tarBin -cf - $excludeArgs -C ${sq(srcRoot)} . | $tarBin -xf - -C ${sq(dstRoot)})
+            rc=${'$'}?
+            if [ "${'$'}rc" -ne 0 ]; then
+                rm -rf ${sq(dstRoot)}
+                exit "${'$'}rc"
+            fi
+            mkdir -p ${sq("$dstRoot/dev")} ${sq("$dstRoot/dev/pts")} ${sq("$dstRoot/dev/shm")} \
+                ${sq("$dstRoot/proc")} ${sq("$dstRoot/sys")} ${sq("$dstRoot/system")} \
+                ${sq("$dstRoot/sdcard")} ${sq("$dstRoot/tmp")}
+            chmod 1777 ${sq("$dstRoot/tmp")} ${sq("$dstRoot/dev/shm")} 2>/dev/null || true
+        """.trimIndent()
+
+        val res = RootManager.exec(cmd, timeoutMs = 600_000L)
+        if (!res.isSuccess) {
+            return@withContext null to (false to "Clone failed: ${res.combinedOutput.take(200)}")
+        }
+
+        val cloned = source.copy(
+            id = newId,
+            name = cleanName,
+            rootfsPath = dstRoot,
+            installedAt = System.currentTimeMillis(),
+            autoMountOnBoot = false
+        )
+        saveInstalledDistros(existing + cloned)
+        cloned to (true to "Cloned to $cleanName ($dstRoot)")
+    }
+
+    suspend fun saveSharedUriToDistro(
+        context: Context,
+        uri: Uri,
+        displayName: String,
+        distro: InstalledDistro,
+        targetDirInsideChroot: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val safeName = displayName.substringAfterLast('/')
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "shared_${System.currentTimeMillis()}" }
+        val cacheFile = File(context.cacheDir, "share_${System.currentTimeMillis()}_$safeName")
+        try {
+            val input = context.contentResolver.openInputStream(uri)
+                ?: return@withContext false to "Unable to read shared file"
+            input.use { inp ->
+                FileOutputStream(cacheFile).use { out ->
+                    inp.copyTo(out, bufferSize = 32768)
+                }
+            }
+            val relDir = targetDirInsideChroot.trim().trimStart('/').trimEnd('/').ifBlank { "root" }
+            val dstDir = "${distro.rootfsPath.trimEnd('/')}/$relDir"
+            val dstFile = "$dstDir/$safeName"
+            val res = RootManager.exec(
+                "mkdir -p ${sq(dstDir)} && cp ${sq(cacheFile.absolutePath)} ${sq(dstFile)} && chmod 644 ${sq(dstFile)}"
+            )
+            if (res.isSuccess) {
+                true to "Saved to ${distro.name}: /$relDir/$safeName"
+            } else {
+                false to "Copy failed: ${res.combinedOutput.take(160)}"
+            }
+        } catch (t: Throwable) {
+            false to "Share failed: ${t.message ?: t::class.java.simpleName}"
+        } finally {
+            cacheFile.delete()
+        }
+    }
+
+    suspend fun saveSharedTextToDistro(
+        context: Context,
+        text: String,
+        distro: InstalledDistro,
+        targetDirInsideChroot: String
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val fileName = "shared-$stamp.txt"
+        val cacheFile = File(context.cacheDir, fileName)
+        try {
+            cacheFile.writeText(text)
+            val relDir = targetDirInsideChroot.trim().trimStart('/').trimEnd('/').ifBlank { "root" }
+            val dstDir = "${distro.rootfsPath.trimEnd('/')}/$relDir"
+            val dstFile = "$dstDir/$fileName"
+            val res = RootManager.exec(
+                "mkdir -p ${sq(dstDir)} && cp ${sq(cacheFile.absolutePath)} ${sq(dstFile)} && chmod 644 ${sq(dstFile)}"
+            )
+            if (res.isSuccess) {
+                true to "Saved text to ${distro.name}: /$relDir/$fileName"
+            } else {
+                false to "Save failed: ${res.combinedOutput.take(160)}"
+            }
+        } catch (t: Throwable) {
+            false to "Share failed: ${t.message ?: t::class.java.simpleName}"
+        } finally {
+            cacheFile.delete()
+        }
+    }
+
+    private fun buildEnvExportLines(distro: InstalledDistro): String {
+        if (distro.customEnvVars.isEmpty()) return ""
+        val keyRegex = Regex("^[A-Za-z_][A-Za-z0-9_]*$")
+        return distro.customEnvVars.entries
+            .filter { keyRegex.matches(it.key) }
+            .joinToString("\n") { (k, v) -> "export $k=${sq(v)}" }
+    }
+
     suspend fun runStartupScript(distro: InstalledDistro): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
             if (distro.startupScript.isBlank()) {
@@ -820,11 +1153,13 @@ EOF
             }
             val root = distro.rootfsPath.trimEnd('/')
             val chrootBin = RootManager.cachedChrootBinary
+            val envExports = buildEnvExportLines(distro)
             val fullInner = """
                 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
                 export HOME="/root"
                 export USER="root"
                 export LANG="C.UTF-8"
+                $envExports
                 ${distro.startupScript}
             """.trimIndent()
             val res = RootManager.exec(
@@ -976,6 +1311,8 @@ EOF
             """.trimIndent()
         }
 
+        val customExports = buildEnvExportLines(distro)
+
         return """
             ROOTFS=${sq(root)}
             SHELL_BIN=""
@@ -997,6 +1334,7 @@ EOF
             export COLORTERM="truecolor"
             export LANG="C.UTF-8"
             export TMPDIR="/tmp"
+            $customExports
             $execLine
         """.trimIndent()
     }

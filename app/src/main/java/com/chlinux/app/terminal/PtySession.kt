@@ -38,6 +38,9 @@ class PtySession(
     @Volatile
     var onVisualDirty: (() -> Unit)? = null
 
+    @Volatile
+    var onBellEvent: (() -> Unit)? = null
+
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
     private val exitDispatched = AtomicBoolean(false)
@@ -68,6 +71,9 @@ class PtySession(
             if (newTitle.isNotBlank()) {
                 _title.value = newTitle
             }
+        },
+        onBell = {
+            onBellEvent?.invoke()
         }
     )
 

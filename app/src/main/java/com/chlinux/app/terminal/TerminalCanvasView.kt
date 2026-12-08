@@ -68,6 +68,27 @@ class TerminalCanvasView(context: Context) : View(context) {
             }
         }
 
+    var colorScheme: TerminalColorScheme = TerminalColorScheme.DEFAULT
+        set(value) {
+            if (field != value) {
+                field = value
+                cursorPaint.color = value.cursor
+                cursorPaint.alpha = 180
+                invalidate()
+            }
+        }
+
+    private var searchMatches: List<TerminalSearchMatch> = emptyList()
+    private var activeSearchMatchIndex: Int = -1
+    private val searchHighlightPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = 0x55FACC15
+    }
+    private val activeSearchHighlightPaint = Paint().apply {
+        style = Paint.Style.FILL
+        color = 0xBBF59E0B.toInt()
+    }
+
     private val bgPaint = Paint().apply { style = Paint.Style.FILL }
     private val cursorPaint = Paint().apply {
         style = Paint.Style.FILL
@@ -277,6 +298,60 @@ class TerminalCanvasView(context: Context) : View(context) {
         return synchronized(emu.lock) {
             emu.activeBuffer.dumpVisibleText(scrollOffsetLines)
         }
+    }
+
+    fun dumpFullOutputText(): String {
+        val emu = session?.emulator ?: return ""
+        return synchronized(emu.lock) {
+            emu.activeBuffer.dumpFullOutputText()
+        }
+    }
+
+    fun updateSearch(query: String): Pair<Int, Int> {
+        val emu = session?.emulator ?: return 0 to 0
+        synchronized(emu.lock) {
+            if (query.isBlank()) {
+                searchMatches = emptyList()
+                activeSearchMatchIndex = -1
+                invalidate()
+                return 0 to 0
+            }
+            val found = emu.activeBuffer.findMatches(query)
+            searchMatches = found
+            activeSearchMatchIndex = if (found.isNotEmpty()) found.lastIndex else -1
+            if (activeSearchMatchIndex >= 0) {
+                scrollToAbsRowLocked(emu, found[activeSearchMatchIndex].absRow)
+            }
+            invalidate()
+            return (if (activeSearchMatchIndex >= 0) activeSearchMatchIndex + 1 else 0) to found.size
+        }
+    }
+
+    fun stepSearchMatch(delta: Int): Pair<Int, Int> {
+        val emu = session?.emulator ?: return 0 to 0
+        synchronized(emu.lock) {
+            if (searchMatches.isEmpty()) return 0 to 0
+            val size = searchMatches.size
+            activeSearchMatchIndex = ((activeSearchMatchIndex + delta) % size + size) % size
+            scrollToAbsRowLocked(emu, searchMatches[activeSearchMatchIndex].absRow)
+            invalidate()
+            return (activeSearchMatchIndex + 1) to size
+        }
+    }
+
+    fun clearSearch() {
+        if (searchMatches.isNotEmpty() || activeSearchMatchIndex != -1) {
+            searchMatches = emptyList()
+            activeSearchMatchIndex = -1
+            invalidate()
+        }
+    }
+
+    private fun scrollToAbsRowLocked(emu: TerminalEmulator, absRow: Int) {
+        if (emu.usingAltScreen) return
+        val buf = emu.activeBuffer
+        val desiredTop = (absRow - emu.rows / 2).coerceIn(0, buf.scrollbackSize)
+        scrollOffsetLines = (buf.scrollbackSize - desiredTop).coerceIn(0, buf.scrollbackSize)
     }
 
     private fun screenPointToBufferCell(x: Float, y: Float): Pair<Int, Int>? {
@@ -598,7 +673,8 @@ class TerminalCanvasView(context: Context) : View(context) {
     private fun resolveCellFg(row: TerminalRow, c: Int): Int {
         val flags = row.flags[c].toInt()
         val inverse = (flags and TerminalRow.FLAG_INVERSE.toInt()) != 0
-        var fg = if (inverse) row.bg[c] else row.fg[c]
+        val raw = if (inverse) row.bg[c] else row.fg[c]
+        var fg = TerminalColors.remapColor(raw, colorScheme)
         if ((flags and TerminalRow.FLAG_DIM.toInt()) != 0) {
             fg = (fg and 0x00FFFFFF) or (0xAA shl 24)
         }
@@ -608,7 +684,8 @@ class TerminalCanvasView(context: Context) : View(context) {
     private fun resolveCellBg(row: TerminalRow, c: Int): Int {
         val flags = row.flags[c].toInt()
         val inverse = (flags and TerminalRow.FLAG_INVERSE.toInt()) != 0
-        return if (inverse) row.fg[c] else row.bg[c]
+        val raw = if (inverse) row.fg[c] else row.bg[c]
+        return TerminalColors.remapColor(raw, colorScheme)
     }
 
     private fun drawTeardropHandle(canvas: Canvas, tipX: Float, tipY: Float, isStart: Boolean) {
@@ -627,7 +704,7 @@ class TerminalCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         invalidationScheduled.set(false)
         super.onDraw(canvas)
-        bgPaint.color = TerminalColors.DEFAULT_BG
+        bgPaint.color = colorScheme.bg
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
         val emu = session?.emulator ?: return
@@ -659,7 +736,7 @@ class TerminalCanvasView(context: Context) : View(context) {
                 var c = 0
                 while (c < maxCol) {
                     val bg = resolveCellBg(row, c)
-                    if (bg == TerminalColors.DEFAULT_BG) {
+                    if (bg == colorScheme.bg) {
                         c++
                         continue
                     }
@@ -676,6 +753,25 @@ class TerminalCanvasView(context: Context) : View(context) {
                         rowTop + cellHeight,
                         bgPaint
                     )
+                }
+
+                // Pass 1.4: Search highlights on this row
+                if (searchMatches.isNotEmpty()) {
+                    val absRow = topAbsRow + r
+                    for (mIdx in searchMatches.indices) {
+                        val m = searchMatches[mIdx]
+                        if (m.absRow == absRow) {
+                            val sCol = m.startCol.coerceIn(0, maxCol - 1)
+                            val eCol = m.endCol.coerceIn(sCol, maxCol - 1)
+                            canvas.drawRect(
+                                startX + sCol * cellWidth,
+                                rowTop,
+                                startX + (eCol + 1) * cellWidth,
+                                rowTop + cellHeight,
+                                if (mIdx == activeSearchMatchIndex) activeSearchHighlightPaint else searchHighlightPaint
+                            )
+                        }
+                    }
                 }
 
                 // Pass 1.5: Selection highlight on this row

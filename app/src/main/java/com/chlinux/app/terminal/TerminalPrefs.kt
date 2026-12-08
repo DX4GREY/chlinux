@@ -44,6 +44,8 @@ object TerminalPrefs {
     private const val KEY_THEME_MODE = "app_theme_mode"
     private const val KEY_CURSOR_STYLE = "terminal_cursor_style"
     private const val KEY_KEEP_SCREEN_ON = "terminal_keep_screen_on"
+    private const val KEY_COLOR_SCHEME = "terminal_color_scheme"
+    private const val KEY_HAPTIC_ENABLED = "terminal_haptic_enabled"
 
     const val DEFAULT_FONT_SIZE_SP = 13.5f
     const val MIN_FONT_SIZE_SP = 3f
@@ -90,6 +92,30 @@ object TerminalPrefs {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_KEEP_SCREEN_ON, enabled)
+            .apply()
+    }
+
+    fun getColorScheme(context: Context): TerminalColorScheme {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return TerminalColorScheme.fromKey(prefs.getString(KEY_COLOR_SCHEME, TerminalColorScheme.DEFAULT.key))
+    }
+
+    fun saveColorScheme(context: Context, scheme: TerminalColorScheme) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_COLOR_SCHEME, scheme.key)
+            .apply()
+    }
+
+    fun getHapticEnabled(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_HAPTIC_ENABLED, true)
+    }
+
+    fun saveHapticEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HAPTIC_ENABLED, enabled)
             .apply()
     }
 

@@ -30,8 +30,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FolderShared
 import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -40,6 +42,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -132,9 +135,21 @@ fun DistroDetailScreen(
     var showAddCustomMountDialog by remember { mutableStateOf(false) }
     var customHostPath by remember { mutableStateOf("/data/local/tmp") }
     var customTargetPath by remember { mutableStateOf("/mnt/tmp") }
+    var customMountReadOnly by remember { mutableStateOf(false) }
 
     var showStartupDialog by remember { mutableStateOf(false) }
     var startupScriptInput by remember { mutableStateOf(distro.startupScript) }
+
+    var showEditIdentityDialog by remember { mutableStateOf(false) }
+    var editNameInput by remember { mutableStateOf(distro.name) }
+    var editBadgeInput by remember { mutableStateOf(distro.badgeText) }
+
+    var showCloneDialog by remember { mutableStateOf(false) }
+    var cloneNameInput by remember { mutableStateOf("${distro.name} Copy") }
+
+    var showAddEnvDialog by remember { mutableStateOf(false) }
+    var envKeyInput by remember { mutableStateOf("") }
+    var envValueInput by remember { mutableStateOf("") }
 
     suspend fun reloadFast(refreshSizeAsync: Boolean = false) {
         isRefreshing = true
@@ -288,6 +303,21 @@ fun DistroDetailScreen(
                                     color = if (isMountedAll) cs.primary else cs.onSurfaceVariant,
                                     style = MaterialTheme.typography.bodySmall,
                                     fontWeight = FontWeight.Medium
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    editNameInput = currentDistro.name
+                                    editBadgeInput = currentDistro.badgeText
+                                    showEditIdentityDialog = true
+                                },
+                                enabled = !isBusy
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Edit Distro Name & Badge",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
@@ -615,6 +645,7 @@ fun DistroDetailScreen(
                                 onClick = {
                                     customHostPath = "/data/local/tmp"
                                     customTargetPath = "/mnt/tmp"
+                                    customMountReadOnly = false
                                     showAddCustomMountDialog = true
                                 },
                                 enabled = !isBusy
@@ -723,6 +754,45 @@ fun DistroDetailScreen(
                                 }
                             } else null
                         )
+
+                        val ports = details?.listeningPorts.orEmpty()
+                        if (ports.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(
+                                    text = "Listening TCP Ports (${ports.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    ports.forEach { lp ->
+                                        Surface(
+                                            shape = RoundedCornerShape(8.dp),
+                                            color = cs.secondaryContainer,
+                                            modifier = Modifier.clickable {
+                                                val host = if (localIp != "Offline" && localIp != "Checking...") localIp else "127.0.0.1"
+                                                val target = "$host:${lp.port}"
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                                cm.setPrimaryClip(ClipData.newPlainText("ChLinux Port", target))
+                                                Toast.makeText(context, "Copied: $target", Toast.LENGTH_SHORT).show()
+                                            }
+                                        ) {
+                                            Text(
+                                                text = ":${lp.port} ${lp.processName}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = cs.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -852,6 +922,187 @@ fun DistroDetailScreen(
                     }
                 }
 
+                // Environment Variables Card
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Environment Variables",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    envKeyInput = ""
+                                    envValueInput = ""
+                                    showAddEnvDialog = true
+                                },
+                                enabled = !isBusy
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add")
+                            }
+                        }
+
+                        if (currentDistro.customEnvVars.isEmpty()) {
+                            Text(
+                                text = "No custom environment variables set. Add variables like DISPLAY, TZ, or HTTP_PROXY.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        } else {
+                            val entries = currentDistro.customEnvVars.entries.toList()
+                            entries.forEachIndexed { idx, (k, v) ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "$k=$v",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            scope.launch {
+                                                val next = currentDistro.customEnvVars.toMutableMap().apply { remove(k) }
+                                                val updated = ChrootManager.updateCustomEnvVars(currentDistro, next)
+                                                currentDistro = updated
+                                                onDistroUpdated(updated)
+                                            }
+                                        },
+                                        enabled = !isBusy,
+                                        modifier = Modifier.size(30.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Remove $k",
+                                            tint = cs.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                if (idx < entries.lastIndex) {
+                                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Linux GUI Helper Card (Termux-X11 & VNC)
+                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.DesktopWindows,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Linux GUI (X11 / VNC)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Text(
+                            text = "Configure Termux-X11 socket sharing (/tmp/.X11-unix + DISPLAY=:0) or control a TigerVNC/TightVNC display (:1 on port 5901).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+
+                        FilledTonalButton(
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    busyMessage = "Configuring Termux-X11 bridge..."
+                                    val (updated, res) = ChrootManager.enableTermuxX11Bridge(currentDistro)
+                                    currentDistro = updated
+                                    onDistroUpdated(updated)
+                                    statusBanner = res
+                                    reloadFast(refreshSizeAsync = false)
+                                    isBusy = false
+                                    busyMessage = ""
+                                }
+                            },
+                            enabled = !isBusy,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.DesktopWindows, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Enable Termux-X11 Bridge")
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Starting VNC server :1..."
+                                        statusBanner = ChrootManager.controlVncServer(currentDistro, start = true)
+                                        reloadFast(refreshSizeAsync = false)
+                                        isBusy = false
+                                        busyMessage = ""
+                                    }
+                                },
+                                enabled = !isBusy && (details?.isFullyMounted == true),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Start VNC :1")
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Stopping VNC server :1..."
+                                        statusBanner = ChrootManager.controlVncServer(currentDistro, start = false)
+                                        reloadFast(refreshSizeAsync = false)
+                                        isBusy = false
+                                        busyMessage = ""
+                                    }
+                                },
+                                enabled = !isBusy && (details?.isFullyMounted == true),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Stop VNC")
+                            }
+                        }
+                    }
+                }
+
                 // Management & Backup Card
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
@@ -882,6 +1133,19 @@ fun DistroDetailScreen(
                             Icon(Icons.Rounded.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Backup Distro (.tar.zst)")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                cloneNameInput = "${currentDistro.name} Copy"
+                                showCloneDialog = true
+                            },
+                            enabled = !isBusy && (details?.rootfsExists != false),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.FileCopy, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Clone Distro")
                         }
 
                         OutlinedButton(
@@ -1152,6 +1416,28 @@ fun DistroDetailScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Read-Only (ro)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Protect host folder from writes/deletes inside chroot",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = customMountReadOnly,
+                            onCheckedChange = { customMountReadOnly = it }
+                        )
+                    }
                     Text(
                         text = "Example: /data/local/tmp -> /mnt/tmp or /mnt/media_rw/XXXX -> /mnt/usb",
                         style = MaterialTheme.typography.labelSmall,
@@ -1164,11 +1450,12 @@ fun DistroDetailScreen(
                     onClick = {
                         val src = customHostPath
                         val tgt = customTargetPath
+                        val ro = customMountReadOnly
                         showAddCustomMountDialog = false
                         scope.launch {
                             isBusy = true
                             busyMessage = "Adding custom mount..."
-                            val (updated, res) = ChrootManager.addCustomMount(currentDistro, src, tgt)
+                            val (updated, res) = ChrootManager.addCustomMount(currentDistro, src, tgt, ro)
                             currentDistro = updated
                             onDistroUpdated(updated)
                             statusBanner = res
@@ -1389,6 +1676,183 @@ fun DistroDetailScreen(
             }
         )
     }
+
+    // Edit Distro Name & Badge Dialog
+    if (showEditIdentityDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditIdentityDialog = false },
+            title = { Text("Edit Distro") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = editNameInput,
+                        onValueChange = { editNameInput = it },
+                        label = { Text("Distro Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editBadgeInput,
+                        onValueChange = { editBadgeInput = it.uppercase().take(4) },
+                        label = { Text("Badge Text (1–4 chars, e.g. UBU, DEV)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showEditIdentityDialog = false
+                        scope.launch {
+                            val updated = ChrootManager.updateDistroIdentity(
+                                currentDistro,
+                                editNameInput,
+                                editBadgeInput
+                            )
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            statusBanner = true to "Updated distro identity"
+                        }
+                    },
+                    enabled = editNameInput.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditIdentityDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Clone Distro Dialog
+    if (showCloneDialog) {
+        AlertDialog(
+            onDismissRequest = { showCloneDialog = false },
+            title = { Text("Clone ${currentDistro.name}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Creates an independent rootfs copy (excluding virtual and bind mounts) so you can experiment safely.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = cloneNameInput,
+                        onValueChange = { cloneNameInput = it },
+                        label = { Text("New Distro Name") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetName = cloneNameInput
+                        showCloneDialog = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Cloning ${currentDistro.name}..."
+                            val (_, res) = ChrootManager.cloneDistro(currentDistro, targetName) { msg ->
+                                busyMessage = msg
+                            }
+                            statusBanner = res
+                            isBusy = false
+                            busyMessage = ""
+                        }
+                    },
+                    enabled = cloneNameInput.isNotBlank()
+                ) {
+                    Text("Clone")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCloneDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Add Environment Variable Dialog
+    if (showAddEnvDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddEnvDialog = false },
+            title = { Text("Add Environment Variable") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FilterChip(
+                            selected = false,
+                            onClick = { envKeyInput = "TZ"; envValueInput = "Asia/Jakarta" },
+                            label = { Text("TZ") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { envKeyInput = "DISPLAY"; envValueInput = ":0" },
+                            label = { Text("DISPLAY=:0") }
+                        )
+                        FilterChip(
+                            selected = false,
+                            onClick = { envKeyInput = "PULSE_SERVER"; envValueInput = "127.0.0.1" },
+                            label = { Text("PULSE") }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = envKeyInput,
+                        onValueChange = { envKeyInput = it },
+                        label = { Text("Key (e.g. DISPLAY)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = envValueInput,
+                        onValueChange = { envValueInput = it },
+                        label = { Text("Value (e.g. :0)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val k = envKeyInput.trim()
+                        val v = envValueInput.trim()
+                        if (Regex("^[A-Za-z_][A-Za-z0-9_]*$").matches(k)) {
+                            showAddEnvDialog = false
+                            scope.launch {
+                                val next = currentDistro.customEnvVars.toMutableMap().apply { put(k, v) }
+                                val updated = ChrootManager.updateCustomEnvVars(currentDistro, next)
+                                currentDistro = updated
+                                onDistroUpdated(updated)
+                                statusBanner = true to "Set $k=$v"
+                            }
+                        } else {
+                            Toast.makeText(context, "Invalid variable name", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    enabled = envKeyInput.isNotBlank()
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddEnvDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -1502,12 +1966,31 @@ private fun CustomMountRow(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = item.mount.displayTarget,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = FontWeight.SemiBold,
-                fontFamily = FontFamily.Monospace
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = item.mount.displayTarget,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = FontFamily.Monospace
+                )
+                if (item.mount.readOnly) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = cs.tertiaryContainer
+                    ) {
+                        Text(
+                            text = "RO",
+                            color = cs.onTertiaryContainer,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
             Text(
                 text = "Host: ${item.mount.hostSource}",
                 style = MaterialTheme.typography.bodySmall,

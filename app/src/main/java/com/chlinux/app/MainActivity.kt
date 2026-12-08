@@ -3,6 +3,7 @@ package com.chlinux.app
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -11,8 +12,21 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,7 +37,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroOverviewItem
 import com.chlinux.app.distro.InstalledDistro
@@ -50,6 +68,12 @@ private data class PendingTerminalTarget(
     val autoMount: Boolean = false
 )
 
+private data class PendingSharePayload(
+    val streamUri: Uri? = null,
+    val displayName: String? = null,
+    val sharedText: String? = null
+)
+
 private sealed class AppRoute {
     data object Splash : AppRoute()
     data object RootGate : AppRoute()
@@ -67,6 +91,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private val pendingOpenTerminal = MutableStateFlow<PendingTerminalTarget?>(null)
+    private val pendingShare = MutableStateFlow<PendingSharePayload?>(null)
 
     private val requestNotifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -88,7 +113,9 @@ class MainActivity : ComponentActivity() {
             ChLinuxTheme(themeMode = themeMode) {
                 ChLinuxApp(
                     pendingOpenTerminal = pendingOpenTerminal,
-                    onConsumedPendingOpen = { pendingOpenTerminal.value = null }
+                    onConsumedPendingOpen = { pendingOpenTerminal.value = null },
+                    pendingShare = pendingShare,
+                    onConsumedPendingShare = { pendingShare.value = null }
                 )
             }
         }
@@ -124,6 +151,17 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+
+            Intent.ACTION_SEND -> {
+                val uri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                if (uri != null) {
+                    val name = ChrootManager.resolveDisplayNameFromUri(this, uri)
+                    pendingShare.value = PendingSharePayload(streamUri = uri, displayName = name)
+                } else if (!text.isNullOrBlank()) {
+                    pendingShare.value = PendingSharePayload(sharedText = text)
+                }
+            }
         }
     }
 
@@ -143,7 +181,9 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ChLinuxApp(
     pendingOpenTerminal: MutableStateFlow<PendingTerminalTarget?>,
-    onConsumedPendingOpen: () -> Unit
+    onConsumedPendingOpen: () -> Unit,
+    pendingShare: MutableStateFlow<PendingSharePayload?>,
+    onConsumedPendingShare: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -158,6 +198,7 @@ private fun ChLinuxApp(
     var isLoadingHome by remember { mutableStateOf(false) }
 
     val pendingTarget by pendingOpenTerminal.collectAsState()
+    val sharePayload by pendingShare.collectAsState()
 
     fun loadSizesInBackground(items: List<DistroOverviewItem>, forceRefresh: Boolean) {
         for (item in items) {
@@ -489,5 +530,117 @@ private fun ChLinuxApp(
             visible = shortcutBusyMessage != null,
             message = shortcutBusyMessage.orEmpty()
         )
+
+        // Android Share Sheet -> Save to Chroot Dialog
+        val activeShare = sharePayload
+        if (activeShare != null && rootStatus?.granted == true && route !is AppRoute.Splash) {
+            val installedDistros = distroOverviews.map { it.distro }
+            var selectedDistroId by remember(activeShare, installedDistros) {
+                mutableStateOf(installedDistros.firstOrNull()?.id.orEmpty())
+            }
+            var targetDir by remember(activeShare) { mutableStateOf("/root") }
+
+            AlertDialog(
+                onDismissRequest = onConsumedPendingShare,
+                title = { Text("Save to ChLinux") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (activeShare.streamUri != null) {
+                            Text(
+                                text = "File: ${activeShare.displayName ?: "shared_file"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        } else if (!activeShare.sharedText.isNullOrBlank()) {
+                            Text(
+                                text = "Text: ${activeShare.sharedText.take(120)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (installedDistros.isEmpty()) {
+                            Text(
+                                text = "No installed Linux distros found. Install a distro first.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        } else {
+                            Text(
+                                text = "Target Distro",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                installedDistros.forEach { d ->
+                                    FilterChip(
+                                        selected = selectedDistroId == d.id,
+                                        onClick = { selectedDistroId = d.id },
+                                        label = { Text(d.name) }
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = targetDir,
+                                onValueChange = { targetDir = it },
+                                label = { Text("Directory inside chroot") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            val chosen = installedDistros.firstOrNull { it.id == selectedDistroId }
+                            val payload = activeShare
+                            val dir = targetDir
+                            onConsumedPendingShare()
+                            if (chosen != null) {
+                                scope.launch {
+                                    shortcutBusyMessage = "Saving to ${chosen.name}..."
+                                    val (_, msg) = if (payload.streamUri != null) {
+                                        ChrootManager.saveSharedUriToDistro(
+                                            context = context,
+                                            uri = payload.streamUri,
+                                            displayName = payload.displayName ?: "shared_file",
+                                            distro = chosen,
+                                            targetDirInsideChroot = dir
+                                        )
+                                    } else {
+                                        ChrootManager.saveSharedTextToDistro(
+                                            context = context,
+                                            text = payload.sharedText.orEmpty(),
+                                            distro = chosen,
+                                            targetDirInsideChroot = dir
+                                        )
+                                    }
+                                    shortcutBusyMessage = null
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        enabled = installedDistros.isNotEmpty() && selectedDistroId.isNotBlank()
+                    ) {
+                        Text("Save")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = onConsumedPendingShare) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
     }
 }

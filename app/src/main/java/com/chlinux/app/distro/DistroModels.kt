@@ -26,11 +26,18 @@ data class DistroCatalogItem(
 data class CustomMount(
     val id: String,
     val hostSource: String,
-    val chrootTarget: String // Relative to rootfs, e.g. "mnt/usb" (displayed as "/mnt/usb")
+    val chrootTarget: String, // Relative to rootfs, e.g. "mnt/usb" (displayed as "/mnt/usb")
+    val readOnly: Boolean = false
 ) {
     val displayTarget: String
         get() = "/" + chrootTarget.trimStart('/')
 }
+
+data class ListeningPort(
+    val port: Int,
+    val address: String,
+    val processName: String
+)
 
 data class CustomMountStatusItem(
     val mount: CustomMount,
@@ -53,6 +60,7 @@ data class InstalledDistro(
     val accentColorHex: Long = 0xFF38BDF8,
     val installedAt: Long = System.currentTimeMillis(),
     val customMounts: List<CustomMount> = emptyList(),
+    val customEnvVars: Map<String, String> = emptyMap(),
     val startupScript: String = "",
     val autoRunStartupOnMount: Boolean = false,
     val autoMountOnBoot: Boolean = false,
@@ -191,6 +199,7 @@ data class DistroDetails(
     val localIpAddress: String,
     val dnsServers: List<String>,
     val runningPids: List<Int>,
+    val listeningPorts: List<ListeningPort> = emptyList(),
     val rootfsExists: Boolean
 ) {
     val mountedCount: Int get() = mounts.count { it.isMounted }

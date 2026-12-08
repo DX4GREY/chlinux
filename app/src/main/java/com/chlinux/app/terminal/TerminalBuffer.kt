@@ -1,5 +1,11 @@
 package com.chlinux.app.terminal
 
+data class TerminalSearchMatch(
+    val absRow: Int,
+    val startCol: Int,
+    val endCol: Int
+)
+
 class TerminalRow(cols: Int) {
     var chars: IntArray = IntArray(cols) { ' '.code }
     var fg: IntArray = IntArray(cols) { TerminalColors.DEFAULT_FG }
@@ -376,6 +382,45 @@ class TerminalBuffer(
             if (r < rows - 1) sb.append('\n')
         }
         return sb.toString().trimEnd()
+    }
+
+    fun dumpFullOutputText(): String {
+        val sb = StringBuilder()
+        val total = scrollback.size + rows
+        for (abs in 0 until total) {
+            val row = getAbsoluteRow(abs) ?: continue
+            sb.append(row.toPlainString())
+            if (abs < total - 1 && !row.softWrapped) sb.append('\n')
+        }
+        return sb.toString().trimEnd()
+    }
+
+    fun findMatches(query: String): List<TerminalSearchMatch> {
+        if (query.isEmpty()) return emptyList()
+        val needle = query.lowercase()
+        val needleLen = needle.length
+        val matches = mutableListOf<TerminalSearchMatch>()
+        val total = scrollback.size + rows
+        for (abs in 0 until total) {
+            val row = getAbsoluteRow(abs) ?: continue
+            val text = row.toPlainString()
+            if (text.isEmpty()) continue
+            val lower = text.lowercase()
+            var from = 0
+            while (from <= lower.length - needleLen) {
+                val idx = lower.indexOf(needle, from)
+                if (idx < 0) break
+                matches.add(
+                    TerminalSearchMatch(
+                        absRow = abs,
+                        startCol = idx,
+                        endCol = (idx + needleLen - 1).coerceAtMost(row.size - 1)
+                    )
+                )
+                from = idx + needleLen
+            }
+        }
+        return matches
     }
 
     fun getAbsoluteRow(absRow: Int): TerminalRow? {

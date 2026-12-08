@@ -68,13 +68,12 @@ jobs:
             Root-powered Linux `chroot` manager and native multi-tab PTY terminal emulator for Android (`arm64-v8a`), created by **Dx4Grey**.
 
             ### Highlights
-            - Root verification gate (Magisk, KernelSU, APatch, SuperSU) with persistent root shell & global mount namespace (`su --mount-master`)
-            - ARM64 Linux distro catalog (Alpine, Ubuntu 24.04 LTS, Debian 12/13, Kali Minimal, Arch Linux ARM, Void) + **Android Storage File Picker** / local path / URL rootfs import (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`)
-            - Required **7-partition chroot mount manager** (`/dev`, `/dev/pts`, `/dev/shm` `tmpfs`, `/proc`, `/sys`, `/system`, `/sdcard`) with `--make-rslave` bind mounts, smart Mount/Unmount button, pre-launch verification, and **optional Auto-Mount on Boot**
-            - **Distro Management:** Custom Bind Mounts, one-tap `.tar.zst` Distro Backup, Custom Non-Root Login User + User Creator, Startup Scripts with Auto-run on Mount + Local IP (SSH), and **Pin Distro to Home Screen** shortcuts
-            - Chrome-style multi-session PTY terminal tabs with Tab Switcher Grid, auto-close on exit, **Command Snippets / Quick Macros**, Termux-style 7×2 extra keys (with hold-to-repeat arrows), interactive text selection, full soft-wrap text reflow on zoom/resize, and auto-saved zoom (down to 3sp)
-            - Per-session foreground notifications with **Acquire/Release WakeLock** and **Exit** actions
-            - AOSP Material 3 Day/Night + Dynamic Color (Monet) theme and `CH_` Monet adaptive icon
+            - **Root & Namespace Engine:** Magisk, KernelSU, APatch, and SuperSU support with persistent root shell and global mount namespace (`su --mount-master`)
+            - **Home Dashboard & Android Host Root Shell:** One-tap Mount/Unmount & Open Terminal quick actions on distro cards, Active Sessions banner, Unmount All, live Host Resource Monitor (RAM, `/data` storage, Local IP), Pull-to-Refresh, quick search filter, and a direct Android `su` root shell tab
+            - **Distro Catalog & Lifecycle:** ARM64 catalog (Alpine, Ubuntu 24.04 LTS, Debian 12/13, Kali Minimal, Arch Linux ARM, Void), **Android Storage File Picker** / local / URL import (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`), **Rename & Badge Edit**, **Clone Distro**, one-tap `.tar.zst` backup, and **Android Share Sheet -> Save to Chroot**
+            - **7-Partition Mounts, Env Vars & Linux GUI:** Managed `/dev`, `/dev/pts`, `/dev/shm` (`tmpfs`), `/proc`, `/sys`, `/system`, `/sdcard` with `--make-rslave`, **Custom Bind Mounts with Read-Only (`ro`) option**, **Custom Environment Variables**, **Listening TCP Ports viewer**, **Termux-X11 Bridge & VNC Server helper**, Startup Scripts, **Auto-Mount on Boot**, and **Pin Distro to Home Screen** shortcuts
+            - **Native Multi-Tab PTY Terminal Pro:** Chrome-style tabs + Tab Switcher Grid, **7 Terminal Color Schemes** (ChLinux Dark, Tokyo Night, Catppuccin, Dracula, Gruvbox, Nord, One Dark), **Find in Scrollback**, **Save Output (`.txt`)**, **Command Snippets / Quick Macros**, configurable Cursor Style (Block / Underline / Bar), Keep Screen On, Extra Keys & Bell Haptics toggle, Termux-style 7×2 extra keys, interactive text selection, and full soft-wrap reflow on zoom/resize
+            - **Global Settings & Material You:** Live App Theme switcher (**System / Light / Dark / AMOLED Black**), GitHub Release Update Checker, per-session WakeLock notifications, and `CH_` Monet adaptive icon
 
             ### Requirements
             - Rooted Android 8.0+ (`arm64-v8a`)

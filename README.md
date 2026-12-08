@@ -32,8 +32,11 @@ Created by **Dx4Grey**.
     - `/sys` (`sysfs`)
     - `/system` (bind, `rslave`)
     - `/sdcard` (bind `/storage/emulated/0`, `rslave`)
-  - **Custom Bind Mounts:** Add and toggle extra host-to-chroot bind mounts (e.g., USB OTG or `/data/local/tmp`).
-  - **Backup / Export Distro (`.tar.zst`):** One-tap compressed Zstandard backup to `/sdcard/Download/`, safely excluding virtual and bind mounts.
+  - **Custom Bind Mounts (with Read-Only `ro` option):** Add and toggle extra host-to-chroot bind mounts (e.g., USB OTG or `/data/local/tmp`), optionally mounted read-only.
+  - **Rename, Clone & Backup Distro (`.tar.zst`):** Edit distro name & badge anytime, clone an existing rootfs safely, or export compressed `.tar.zst` backups to `/sdcard/Download/`.
+  - **Custom Environment Variables:** Configure per-distro variables (e.g., `TZ`, `DISPLAY`, `PULSE_SERVER`, `HTTP_PROXY`) exported automatically on chroot login and startup scripts.
+  - **Linux GUI Helper (Termux-X11 & VNC) & Listening Ports:** One-tap Termux-X11 bridge setup (`/tmp/.X11-unix` + `DISPLAY=:0`), VNC `:1` start/stop controls, and live chroot listening TCP ports with tap-to-copy `IP:PORT`.
+  - **Android Share Sheet -> Save to Chroot:** Share files or text from any Android app directly into a chosen distro folder.
   - **Custom Login User (Non-Root):** Choose any Linux user from `/etc/passwd` or create a new non-root user directly from Distro Detail.
   - **Startup Script & Local IP:** Configure custom startup commands (e.g., `sshd`, `cron`) with optional auto-run on mount, plus live local IP display for SSH access.
   - **Auto-Mount on Boot (Optional):** Per-distro toggle to automatically mount chroot partitions (and trigger startup scripts if enabled) when Android boots.
@@ -48,6 +51,7 @@ Created by **Dx4Grey**.
   - **Termux-style 7×2 Extra Keys bar** (swipeable 2nd page, long-press secondary keys, hold-to-repeat arrows & `PGUP`/`PGDN`).
   - **Interactive Text Selection** (long-press or menu `Select Text` with draggable teardrop handles and floating `Copy` / `Select All` / `Paste` action bar).
   - **Command Snippets / Quick Macros:** One-tap reusable terminal commands with custom creation, deletion, and optional auto-Enter execution.
+  - **Terminal Color Schemes, Scrollback Search & Log Export:** Choose from 7 color schemes (*ChLinux Dark*, *Tokyo Night*, *Catppuccin*, *Dracula*, *Gruvbox*, *Nord*, *One Dark*), search across scrollback output, export full terminal logs to `.txt`, and toggle extra-key & bell haptics.
   - **Auto-saved pinch-to-zoom** font size persistence with full soft-wrap text reflow.
 
 - **Per-Session Foreground Notifications**

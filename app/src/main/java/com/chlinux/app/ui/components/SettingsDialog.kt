@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.chlinux.app.terminal.AppThemeMode
 import com.chlinux.app.terminal.CursorStyle
+import com.chlinux.app.terminal.TerminalColorScheme
 import com.chlinux.app.terminal.TerminalPrefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -75,7 +76,9 @@ fun SettingsDialog(
     var selectedTheme by remember { mutableStateOf(TerminalPrefs.getThemeMode(context)) }
     var fontSizeSp by remember { mutableFloatStateOf(TerminalPrefs.getFontSizeSp(context)) }
     var selectedCursor by remember { mutableStateOf(TerminalPrefs.getCursorStyle(context)) }
+    var selectedColorScheme by remember { mutableStateOf(TerminalPrefs.getColorScheme(context)) }
     var keepScreenOn by remember { mutableStateOf(TerminalPrefs.getKeepScreenOn(context)) }
+    var hapticEnabled by remember { mutableStateOf(TerminalPrefs.getHapticEnabled(context)) }
     var updateState by remember { mutableStateOf<UpdateCheckState>(UpdateCheckState.Idle) }
 
     val installedVersion = remember(context) {
@@ -160,6 +163,31 @@ fun SettingsDialog(
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
+                        text = "Color Scheme",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        TerminalColorScheme.entries.forEach { scheme ->
+                            FilterChip(
+                                selected = selectedColorScheme == scheme,
+                                onClick = {
+                                    selectedColorScheme = scheme
+                                    TerminalPrefs.saveColorScheme(context, scheme)
+                                },
+                                label = { Text(scheme.label) }
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
                         text = "Cursor Style",
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium
@@ -203,6 +231,32 @@ fun SettingsDialog(
                         onCheckedChange = { enabled ->
                             keepScreenOn = enabled
                             TerminalPrefs.saveKeepScreenOn(context, enabled)
+                        }
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Extra Keys & Bell Haptics",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Vibrate subtly on extra keys and terminal bell",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = hapticEnabled,
+                        onCheckedChange = { enabled ->
+                            hapticEnabled = enabled
+                            TerminalPrefs.saveHapticEnabled(context, enabled)
                         }
                     )
                 }

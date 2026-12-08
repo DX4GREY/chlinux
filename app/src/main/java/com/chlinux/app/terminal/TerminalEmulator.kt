@@ -10,7 +10,8 @@ class TerminalEmulator(
     initialRows: Int = 24,
     initialCols: Int = 80,
     private val onSendResponse: (ByteArray) -> Unit = {},
-    private val onTitleChanged: (String) -> Unit = {}
+    private val onTitleChanged: (String) -> Unit = {},
+    private val onBell: () -> Unit = {}
 ) {
     val lock = Any()
 
@@ -160,7 +161,8 @@ class TerminalEmulator(
 
     private fun processNormal(cp: Int) {
         when (cp) {
-            0x00, 0x07 -> Unit // NUL, BEL
+            0x00 -> Unit // NUL
+            0x07 -> onBell() // BEL
             0x08 -> { // BS
                 wrapPending = false
                 if (cursorCol > 0) cursorCol--

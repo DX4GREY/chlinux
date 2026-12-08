@@ -53,7 +53,11 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
@@ -96,6 +100,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.chlinux.app.distro.InstalledDistro
+import com.chlinux.app.root.RootManager
 import com.chlinux.app.service.ChrootTerminalService
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.terminal.CommandSnippet
@@ -103,6 +108,12 @@ import com.chlinux.app.terminal.PtySession
 import com.chlinux.app.terminal.TerminalCanvasView
 import com.chlinux.app.terminal.TerminalColors
 import com.chlinux.app.terminal.TerminalPrefs
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -148,7 +159,17 @@ fun TerminalScreen(
     var fontSizeSp by remember { mutableFloatStateOf(TerminalPrefs.getFontSizeSp(context)) }
     val cursorStyle = remember { TerminalPrefs.getCursorStyle(context) }
     val keepScreenOn = remember { TerminalPrefs.getKeepScreenOn(context) }
+    val colorScheme = remember { TerminalPrefs.getColorScheme(context) }
+    val hapticEnabled = remember { TerminalPrefs.getHapticEnabled(context) }
     var terminalViewRef by remember { mutableStateOf<TerminalCanvasView?>(null) }
+
+    val screenScope = rememberCoroutineScope()
+    val haptic = LocalHapticFeedback.current
+
+    var showFindBar by remember { mutableStateOf(false) }
+    var findQuery by remember { mutableStateOf("") }
+    var findCurrentMatch by remember { mutableStateOf(0) }
+    var findTotalMatches by remember { mutableStateOf(0) }
 
     fun applyAndSaveZoom(newSp: Float) {
         val clamped = newSp.coerceIn(TerminalPrefs.MIN_FONT_SIZE_SP, TerminalPrefs.MAX_FONT_SIZE_SP)
@@ -187,10 +208,16 @@ fun TerminalScreen(
     val activeDistro = activeSession?.distro ?: distro
     val hasWakeLock = activeSession != null && activeSession.sessionId in wakeLockHolders
 
-    BackHandler(enabled = isSelecting || showTabGrid) {
+    BackHandler(enabled = isSelecting || showTabGrid || showFindBar) {
         if (isSelecting) {
             terminalViewRef?.clearSelection()
             isSelecting = false
+        } else if (showFindBar) {
+            showFindBar = false
+            findQuery = ""
+            findCurrentMatch = 0
+            findTotalMatches = 0
+            terminalViewRef?.clearSearch()
         } else if (showTabGrid) {
             showTabGrid = false
         }
@@ -353,6 +380,47 @@ fun TerminalScreen(
                                 }
                             )
                             DropdownMenuItem(
+                                text = { Text("Find in Output") },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showTabGrid = false
+                                    showFindBar = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Save Output (.txt)") },
+                                leadingIcon = { Icon(Icons.Rounded.SaveAlt, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val output = terminalViewRef?.dumpFullOutputText().orEmpty()
+                                    if (output.isBlank()) {
+                                        Toast.makeText(context, "Terminal output is empty", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        screenScope.launch {
+                                            val savedPath = withContext(Dispatchers.IO) {
+                                                val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+                                                val safeName = activeDistro.id.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+                                                val fileName = "chlinux-log-$safeName-$stamp.txt"
+                                                val cacheTmp = File(context.cacheDir, fileName)
+                                                cacheTmp.writeText(output)
+                                                val dest = "/storage/emulated/0/Download/$fileName"
+                                                val res = RootManager.exec(
+                                                    "mkdir -p /storage/emulated/0/Download && cp '${cacheTmp.absolutePath}' '$dest' && chmod 644 '$dest'"
+                                                )
+                                                cacheTmp.delete()
+                                                if (res.isSuccess) "/sdcard/Download/$fileName" else null
+                                            }
+                                            Toast.makeText(
+                                                context,
+                                                if (savedPath != null) "Saved log to $savedPath" else "Failed to save terminal log",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                        }
+                                    }
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Select Text") },
                                 leadingIcon = { Icon(Icons.Rounded.SelectAll, contentDescription = null) },
                                 onClick = {
@@ -417,6 +485,78 @@ fun TerminalScreen(
 
             HorizontalDivider(color = cs.outlineVariant)
 
+            // Find in Scrollback inline bar
+            if (showFindBar && !showTabGrid) {
+                Surface(
+                    color = cs.surfaceContainerHigh,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = findQuery,
+                            onValueChange = { q ->
+                                findQuery = q
+                                val (cur, tot) = terminalViewRef?.updateSearch(q) ?: (0 to 0)
+                                findCurrentMatch = cur
+                                findTotalMatches = tot
+                            },
+                            placeholder = { Text("Find in scrollback...", style = MaterialTheme.typography.bodySmall) },
+                            singleLine = true,
+                            textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "$findCurrentMatch/$findTotalMatches",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = cs.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 4.dp)
+                        )
+                        IconButton(
+                            onClick = {
+                                val (cur, tot) = terminalViewRef?.stepSearchMatch(-1) ?: (0 to 0)
+                                findCurrentMatch = cur
+                                findTotalMatches = tot
+                            },
+                            enabled = findTotalMatches > 0,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                val (cur, tot) = terminalViewRef?.stepSearchMatch(1) ?: (0 to 0)
+                                findCurrentMatch = cur
+                                findTotalMatches = tot
+                            },
+                            enabled = findTotalMatches > 0,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match", modifier = Modifier.size(20.dp))
+                        }
+                        IconButton(
+                            onClick = {
+                                showFindBar = false
+                                findQuery = ""
+                                findCurrentMatch = 0
+                                findTotalMatches = 0
+                                terminalViewRef?.clearSearch()
+                            },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Close find", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                HorizontalDivider(color = cs.outlineVariant)
+            }
+
             if (showTabGrid) {
                 // Chrome Android Tab Switcher Grid View
                 ChromeTabGridOverview(
@@ -442,7 +582,7 @@ fun TerminalScreen(
                         .fillMaxWidth()
                         .weight(1f)
                         .clipToBounds()
-                        .background(Color(TerminalColors.DEFAULT_BG))
+                        .background(Color(colorScheme.bg))
                 ) {
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
@@ -451,8 +591,14 @@ fun TerminalScreen(
                                 setPadding(12, 6, 12, 6)
                                 setFontSizeSp(fontSizeSp, notifyListener = false)
                                 this.cursorStyle = cursorStyle
+                                this.colorScheme = colorScheme
                                 this.keepScreenOn = keepScreenOn
                                 this.session = activeSession
+                                activeSession.onBellEvent = {
+                                    if (hapticEnabled) {
+                                        post { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                                    }
+                                }
                                 this.onModifierConsumed = {
                                     ctrlSticky = false
                                     altSticky = false
@@ -476,7 +622,13 @@ fun TerminalScreen(
                             if (view.session !== activeSession) {
                                 view.session = activeSession
                             }
+                            activeSession.onBellEvent = {
+                                if (hapticEnabled) {
+                                    view.post { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                                }
+                            }
                             view.cursorStyle = cursorStyle
+                            view.colorScheme = colorScheme
                             view.keepScreenOn = keepScreenOn
                             view.ctrlStickyActive = ctrlSticky
                             view.altStickyActive = altSticky
@@ -550,6 +702,7 @@ fun TerminalScreen(
                     session = activeSession,
                     ctrlActive = ctrlSticky,
                     altActive = altSticky,
+                    hapticEnabled = hapticEnabled,
                     onToggleCtrl = { ctrlSticky = !ctrlSticky },
                     onToggleAlt = { altSticky = !altSticky }
                 )
@@ -1043,6 +1196,7 @@ private fun TermuxExtraKeysBar(
     session: PtySession,
     ctrlActive: Boolean,
     altActive: Boolean,
+    hapticEnabled: Boolean,
     onToggleCtrl: () -> Unit,
     onToggleAlt: () -> Unit
 ) {
@@ -1107,6 +1261,7 @@ private fun TermuxExtraKeysBar(
                     TermuxKeyRow(
                         keys = row1,
                         activeColor = cs.primary,
+                        hapticEnabled = hapticEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -1115,6 +1270,7 @@ private fun TermuxExtraKeysBar(
                     TermuxKeyRow(
                         keys = row2,
                         activeColor = cs.primary,
+                        hapticEnabled = hapticEnabled,
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f)
@@ -1130,6 +1286,7 @@ private fun TermuxExtraKeysBar(
 private fun TermuxKeyRow(
     keys: List<TermuxExtraKey>,
     activeColor: Color,
+    hapticEnabled: Boolean,
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
@@ -1157,6 +1314,9 @@ private fun TermuxKeyRow(
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             isPressed = true
+                            if (hapticEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
                             key.onTap()
                             val repeatJob: Job = scope.launch {
                                 delay(320L)
@@ -1181,10 +1341,17 @@ private fun TermuxKeyRow(
                         if (key.isActive) activeColor.copy(alpha = 0.22f) else Color.Transparent
                     )
                     .combinedClickable(
-                        onClick = { key.onTap() },
+                        onClick = {
+                            if (hapticEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            key.onTap()
+                        },
                         onLongClick = key.onLongPress?.let { longAction ->
                             {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                if (hapticEnabled) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                }
                                 longAction()
                             }
                         }
