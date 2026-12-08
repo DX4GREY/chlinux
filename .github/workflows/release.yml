@@ -68,10 +68,11 @@ jobs:
             Root-powered Linux `chroot` manager and native multi-tab PTY terminal emulator for Android (`arm64-v8a`), created by **Dx4Grey**.
 
             ### Highlights
-            - Root verification gate (Magisk, KernelSU, APatch, SuperSU) with persistent root shell
-            - ARM64 Linux distro catalog (Alpine, Ubuntu 24.04 LTS, Debian 12/13, Kali Minimal, Arch Linux ARM, Void) + local/URL rootfs import (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`)
-            - Required 6-partition chroot mount manager (`/dev`, `/dev/pts`, `/proc`, `/sys`, `/system`, `/sdcard`) with smart single Mount/Unmount button & pre-launch verification
-            - Chrome-style multi-session PTY terminal tabs with Tab Switcher Grid, auto-close on exit, Termux-style 7×2 extra keys (with hold-to-repeat arrows), interactive text selection, scrollback clear, and auto-saved zoom (down to 3sp)
+            - Root verification gate (Magisk, KernelSU, APatch, SuperSU) with persistent root shell & global mount namespace (`su --mount-master`)
+            - ARM64 Linux distro catalog (Alpine, Ubuntu 24.04 LTS, Debian 12/13, Kali Minimal, Arch Linux ARM, Void) + **Android Storage File Picker** / local path / URL rootfs import (`.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar.bz2`, `.tar`)
+            - Required **7-partition chroot mount manager** (`/dev`, `/dev/pts`, `/dev/shm` `tmpfs`, `/proc`, `/sys`, `/system`, `/sdcard`) with `--make-rslave` bind mounts, smart Mount/Unmount button, pre-launch verification, and **optional Auto-Mount on Boot**
+            - **Distro Management:** Custom Bind Mounts, one-tap `.tar.zst` Distro Backup, Custom Non-Root Login User + User Creator, Startup Scripts with Auto-run on Mount + Local IP (SSH), and **Pin Distro to Home Screen** shortcuts
+            - Chrome-style multi-session PTY terminal tabs with Tab Switcher Grid, auto-close on exit, **Command Snippets / Quick Macros**, Termux-style 7×2 extra keys (with hold-to-repeat arrows), interactive text selection, full soft-wrap text reflow on zoom/resize, and auto-saved zoom (down to 3sp)
             - Per-session foreground notifications with **Acquire/Release WakeLock** and **Exit** actions
             - AOSP Material 3 Day/Night + Dynamic Color (Monet) theme and `CH_` Monet adaptive icon
 

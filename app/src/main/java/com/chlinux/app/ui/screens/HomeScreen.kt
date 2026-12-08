@@ -294,8 +294,13 @@ fun HomeScreen(
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold
                         )
+                        val appVersion = remember(context) {
+                            runCatching {
+                                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                            }.getOrNull().orEmpty().ifBlank { "1.1.0" }
+                        }
                         Text(
-                            text = "Version 1.0.1",
+                            text = "Version $appVersion",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant
                         )
@@ -305,7 +310,7 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "ChLinux is an open-source, root-powered Linux chroot manager and native PTY terminal emulator for Android. It lets you install and manage ARM64 Linux distributions, control required partition mounts (/dev, /dev/pts, /proc, /sys, /system, /sdcard), and run multi-tab chroot terminal sessions with per-session WakeLock support.",
+                        text = "ChLinux is an open-source, root-powered Linux chroot manager and native PTY terminal emulator for Android. It lets you install and manage ARM64 Linux distributions, control required partition mounts (/dev, /dev/pts, /dev/shm, /proc, /sys, /system, /sdcard), create backups and custom bind mounts, pin distro shortcuts, and run multi-tab chroot terminal sessions with command snippets and per-session WakeLock support.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
