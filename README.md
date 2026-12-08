@@ -64,52 +64,6 @@ Created by **Dx4Grey**.
 
 ---
 
-## Project Structure
-
-```text
-ChLinux/
-├── app/
-│   ├── build.gradle.kts
-│   └── src/main/
-│       ├── AndroidManifest.xml
-│       ├── cpp/chlinuxpty.c                 # Native Linux PTY JNI wrapper
-│       ├── jniLibs/arm64-v8a/               # Compiled libchlinuxpty.so
-│       ├── res/                             # AOSP themes & CH_ Monet adaptive icon
-│       └── java/com/chlinux/app/
-│           ├── MainActivity.kt              # Navigation, Splash & notification routing
-│           ├── root/RootManager.kt          # Root verification & persistent su shell
-│           ├── distro/
-│           │   ├── DistroModels.kt          # Catalog, mount partitions & data models
-│           │   └── ChrootManager.kt         # Installer, mount manager & inspection
-│           ├── jni/NativePty.kt             # JNI bindings for libchlinuxpty.so
-│           ├── terminal/
-│           │   ├── TerminalColors.kt        # ANSI 16 / 256 / Truecolor palette
-│           │   ├── TerminalBuffer.kt        # Scrollback, cursor-preserving resize & text extraction
-│           │   ├── TerminalEmulator.kt      # VT100 / xterm escape sequence parser
-│           │   ├── PtySession.kt            # Chroot PTY lifecycle & non-blocking exit handling
-│           │   ├── ChrootSessionManager.kt  # Multi-session tab registry
-│           │   ├── TerminalPrefs.kt         # Persistent terminal zoom preferences
-│           │   └── TerminalCanvasView.kt    # Run-batched Canvas view, selection & gestures
-│           ├── service/
-│           │   └── ChrootTerminalService.kt # Per-session notifications & WakeLock service
-│           └── ui/
-│               ├── theme/Theme.kt           # AOSP Material 3 Day/Night + Dynamic Color
-│               ├── components/
-│               │   └── LoadingComponents.kt # SplashScreen & ProcessingOverlay
-│               └── screens/
-│                   ├── RootGateScreen.kt
-│                   ├── HomeScreen.kt
-│                   ├── SetupScreen.kt
-│                   ├── DistroDetailScreen.kt
-│                   └── TerminalScreen.kt
-├── build_native.sh                          # Compiles libchlinuxpty.so with clang (Termux/NDK)
-├── build.gradle.kts
-├── settings.gradle.kts
-└── gradle.properties
-```
-
----
-
 ## Building from Source
 
 ### Prerequisites

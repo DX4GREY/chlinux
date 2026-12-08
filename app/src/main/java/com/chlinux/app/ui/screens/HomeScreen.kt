@@ -1,5 +1,7 @@
 package com.chlinux.app.ui.screens
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +25,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -53,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +79,7 @@ fun HomeScreen(
     onSelectDistro: (InstalledDistro) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
 
     Scaffold(
@@ -300,7 +305,7 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "ChLinux is a root-powered Linux chroot manager and native PTY terminal emulator for Android. It lets you install and manage ARM64 Linux distributions, control required partition mounts (/dev, /dev/pts, /proc, /sys, /system, /sdcard), and run multi-tab chroot terminal sessions with per-session WakeLock support.",
+                        text = "ChLinux is an open-source, root-powered Linux chroot manager and native PTY terminal emulator for Android. It lets you install and manage ARM64 Linux distributions, control required partition mounts (/dev, /dev/pts, /proc, /sys, /system, /sdcard), and run multi-tab chroot terminal sessions with per-session WakeLock support.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -322,6 +327,50 @@ fun HomeScreen(
                             color = cs.primary
                         )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Source",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = cs.secondaryContainer,
+                            modifier = Modifier.clickable {
+                                try {
+                                    val intent = Intent(
+                                        Intent.ACTION_VIEW,
+                                        Uri.parse("https://github.com/DX4GREY/chlinux")
+                                    )
+                                    context.startActivity(intent)
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "github.com/DX4GREY/chlinux",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = cs.onSecondaryContainer
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.OpenInNew,
+                                    contentDescription = "Open GitHub repository",
+                                    tint = cs.onSecondaryContainer,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                            }
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -341,6 +390,7 @@ private fun SummaryStatCard(
     value: String
 ) {
     val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
     ElevatedCard(
         modifier = modifier,
@@ -378,6 +428,7 @@ private fun InstalledDistroCard(
     onClick: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val context = LocalContext.current
     var showAboutDialog by remember { mutableStateOf(false) }
     val distro = item.distro
 
