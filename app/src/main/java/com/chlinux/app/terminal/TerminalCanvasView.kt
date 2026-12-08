@@ -60,6 +60,14 @@ class TerminalCanvasView(context: Context) : View(context) {
     private enum class DragHandle { NONE, START, END }
     private var activeDragHandle: DragHandle = DragHandle.NONE
 
+    var cursorStyle: CursorStyle = CursorStyle.BLOCK
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+
     private val bgPaint = Paint().apply { style = Paint.Style.FILL }
     private val cursorPaint = Paint().apply {
         style = Paint.Style.FILL
@@ -783,7 +791,19 @@ class TerminalCanvasView(context: Context) : View(context) {
             if (clampedOffset == 0 && emu.cursorVisible && !selecting) {
                 val cLeft = startX + emu.cursorCol * cellWidth
                 val cTop = startY + emu.cursorRow * cellHeight
-                canvas.drawRect(cLeft, cTop, cLeft + cellWidth, cTop + cellHeight, cursorPaint)
+                when (cursorStyle) {
+                    CursorStyle.BLOCK -> {
+                        canvas.drawRect(cLeft, cTop, cLeft + cellWidth, cTop + cellHeight, cursorPaint)
+                    }
+                    CursorStyle.UNDERLINE -> {
+                        val h = (cellHeight * 0.16f).coerceAtLeast(3f)
+                        canvas.drawRect(cLeft, cTop + cellHeight - h, cLeft + cellWidth, cTop + cellHeight, cursorPaint)
+                    }
+                    CursorStyle.BAR -> {
+                        val w = (cellWidth * 0.22f).coerceAtLeast(3f)
+                        canvas.drawRect(cLeft, cTop, cLeft + w, cTop + cellHeight, cursorPaint)
+                    }
+                }
             }
         }
     }

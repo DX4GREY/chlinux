@@ -146,6 +146,8 @@ fun TerminalScreen(
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableFloatStateOf(TerminalPrefs.getFontSizeSp(context)) }
+    val cursorStyle = remember { TerminalPrefs.getCursorStyle(context) }
+    val keepScreenOn = remember { TerminalPrefs.getKeepScreenOn(context) }
     var terminalViewRef by remember { mutableStateOf<TerminalCanvasView?>(null) }
 
     fun applyAndSaveZoom(newSp: Float) {
@@ -448,6 +450,8 @@ fun TerminalScreen(
                             TerminalCanvasView(ctx).apply {
                                 setPadding(12, 6, 12, 6)
                                 setFontSizeSp(fontSizeSp, notifyListener = false)
+                                this.cursorStyle = cursorStyle
+                                this.keepScreenOn = keepScreenOn
                                 this.session = activeSession
                                 this.onModifierConsumed = {
                                     ctrlSticky = false
@@ -472,6 +476,8 @@ fun TerminalScreen(
                             if (view.session !== activeSession) {
                                 view.session = activeSession
                             }
+                            view.cursorStyle = cursorStyle
+                            view.keepScreenOn = keepScreenOn
                             view.ctrlStickyActive = ctrlSticky
                             view.altStickyActive = altSticky
                         }

@@ -56,6 +56,13 @@ Created by **Dx4Grey**.
     - **Exit** (terminates that specific session and removes its notification)
   - Tapping a notification opens directly to that exact session tab.
 
+- **Home Dashboard & Global Settings**
+  - **Quick Actions on Distro Cards:** One-tap **Mount / Unmount** toggle and direct **Open Terminal** launch (auto-mounts missing partitions first) right from the Home screen, with `PTY` session count and `BOOT` badges.
+  - **Active Sessions Banner & Unmount All:** Live overview of running PTY sessions with **Resume** and **Close All**, plus one-tap **Unmount All** for mounted distros.
+  - **Host System Resource Monitor:** Live RAM usage, `/data` free storage, and tap-to-copy Local IP address.
+  - **Pull-to-Refresh, Quick Filter & Android Host Root Shell:** Pull down to refresh stats, filter distros instantly, or open a direct Android `su` root shell tab from the top bar.
+  - **Global Settings & Update Checker:** Switch app theme (**System / Light / Dark / AMOLED Black**), configure default terminal font size, cursor style (**Block / Underline / Bar**), **Keep Screen On**, and check for new ChLinux releases on GitHub.
+
 - **AOSP Material 3 & Monet Adaptive Icon**
   - Follows system Light/Dark mode and Material You Dynamic Color automatically.
   - Minimalist `CH_` adaptive icon (white on black default) with `<monochrome>` support for Android 13+ Monet Themed Icons.

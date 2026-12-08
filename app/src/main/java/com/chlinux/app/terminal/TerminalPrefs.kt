@@ -1,8 +1,34 @@
 package com.chlinux.app.terminal
 
 import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+
+enum class AppThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "System"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark"),
+    AMOLED("amoled", "AMOLED");
+
+    companion object {
+        fun fromKey(key: String?): AppThemeMode =
+            entries.firstOrNull { it.key == key } ?: SYSTEM
+    }
+}
+
+enum class CursorStyle(val key: String, val label: String) {
+    BLOCK("block", "Block"),
+    UNDERLINE("underline", "Underline"),
+    BAR("bar", "Bar");
+
+    companion object {
+        fun fromKey(key: String?): CursorStyle =
+            entries.firstOrNull { it.key == key } ?: BLOCK
+    }
+}
 
 data class CommandSnippet(
     val id: String,
@@ -15,9 +41,57 @@ object TerminalPrefs {
     private const val PREFS_NAME = "chlinux_terminal_prefs"
     private const val KEY_FONT_SIZE_SP = "terminal_font_size_sp"
     private const val KEY_COMMAND_SNIPPETS = "command_snippets_v1"
+    private const val KEY_THEME_MODE = "app_theme_mode"
+    private const val KEY_CURSOR_STYLE = "terminal_cursor_style"
+    private const val KEY_KEEP_SCREEN_ON = "terminal_keep_screen_on"
+
     const val DEFAULT_FONT_SIZE_SP = 13.5f
     const val MIN_FONT_SIZE_SP = 3f
     const val MAX_FONT_SIZE_SP = 26f
+
+    private val _themeMode = MutableStateFlow(AppThemeMode.SYSTEM)
+    val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
+    fun init(context: Context) {
+        _themeMode.value = getThemeMode(context)
+    }
+
+    fun getThemeMode(context: Context): AppThemeMode {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return AppThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.key))
+    }
+
+    fun saveThemeMode(context: Context, mode: AppThemeMode) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_THEME_MODE, mode.key)
+            .apply()
+        _themeMode.value = mode
+    }
+
+    fun getCursorStyle(context: Context): CursorStyle {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return CursorStyle.fromKey(prefs.getString(KEY_CURSOR_STYLE, CursorStyle.BLOCK.key))
+    }
+
+    fun saveCursorStyle(context: Context, style: CursorStyle) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_CURSOR_STYLE, style.key)
+            .apply()
+    }
+
+    fun getKeepScreenOn(context: Context): Boolean {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_KEEP_SCREEN_ON, false)
+    }
+
+    fun saveKeepScreenOn(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_KEEP_SCREEN_ON, enabled)
+            .apply()
+    }
 
     private val defaultSnippets = listOf(
         CommandSnippet(

@@ -55,7 +55,36 @@ data class InstalledDistro(
     val customMounts: List<CustomMount> = emptyList(),
     val startupScript: String = "",
     val autoRunStartupOnMount: Boolean = false,
-    val autoMountOnBoot: Boolean = false
+    val autoMountOnBoot: Boolean = false,
+    val isHostShell: Boolean = false
+) {
+    companion object {
+        const val HOST_SHELL_ID = "__android_host_root__"
+
+        fun androidHostShell(): InstalledDistro = InstalledDistro(
+            id = HOST_SHELL_ID,
+            name = "Android Root",
+            distroType = "android-host",
+            version = "Host",
+            rootfsPath = "/",
+            arch = "aarch64",
+            defaultShell = "/system/bin/sh",
+            defaultUser = "root",
+            packageManager = "android",
+            badgeText = "SU",
+            isHostShell = true
+        )
+    }
+}
+
+data class HostSystemStats(
+    val ramUsedFormatted: String,
+    val ramTotalFormatted: String,
+    val ramFraction: Float,
+    val storageFreeFormatted: String,
+    val storageTotalFormatted: String,
+    val storageFraction: Float,
+    val localIp: String
 )
 
 enum class MountPartition(

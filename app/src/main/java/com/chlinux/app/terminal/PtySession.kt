@@ -86,7 +86,11 @@ class PtySession(
         }
 
         val suBin = RootManager.cachedSuPath
-        val chrootScript = ChrootManager.buildChrootEntryCommand(distro)
+        val launchScript = if (distro.isHostShell) {
+            "export TERM=xterm-256color COLORTERM=truecolor; cd /data/local/tmp 2>/dev/null || cd /; exec /system/bin/sh"
+        } else {
+            ChrootManager.buildChrootEntryCommand(distro)
+        }
         val pidOut = IntArray(1)
 
         val envVars = arrayOf(
@@ -97,7 +101,7 @@ class PtySession(
             "PATH=/system/bin:/system/xbin:/sbin:/vendor/bin:/data/adb/magisk:/data/adb/ksu/bin"
         )
 
-        val args = RootManager.buildSuCommandArgs(chrootScript)
+        val args = RootManager.buildSuCommandArgs(launchScript)
 
         emulator.resize(rows, cols)
         notifyDirty()

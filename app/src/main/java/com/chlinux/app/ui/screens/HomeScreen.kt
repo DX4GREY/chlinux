@@ -1,7 +1,13 @@
 package com.chlinux.app.ui.screens
 
+import android.app.ActivityManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.StatFs
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,38 +28,51 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
-import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -64,9 +83,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chlinux.app.R
+import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroOverviewItem
+import com.chlinux.app.distro.HostSystemStats
 import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.root.RootStatus
+import com.chlinux.app.terminal.ChrootSessionManager
+import com.chlinux.app.terminal.PtySession
+import com.chlinux.app.ui.components.SettingsDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.net.Inet4Address
+import java.net.NetworkInterface
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -76,11 +104,52 @@ fun HomeScreen(
     isLoading: Boolean,
     onRefresh: () -> Unit,
     onAddDistro: () -> Unit,
-    onSelectDistro: (InstalledDistro) -> Unit
+    onSelectDistro: (InstalledDistro) -> Unit,
+    onQuickOpenTerminal: (InstalledDistro) -> Unit,
+    onQuickToggleMount: (DistroOverviewItem) -> Unit,
+    onUnmountAllDistros: () -> Unit,
+    onOpenHostShell: () -> Unit,
+    onResumeSession: (PtySession) -> Unit,
+    onCloseAllSessions: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
+
+    val activeSessions by ChrootSessionManager.sessions.collectAsState()
+    val wakeLockHolders by ChrootSessionManager.wakeLockHolders.collectAsState()
+
     var showAboutDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showSearchBar by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    var hostStats by remember { mutableStateOf<HostSystemStats?>(null) }
+
+    // Load & refresh host system monitor stats whenever Home loads or refreshes
+    LaunchedEffect(isLoading, distros.size) {
+        if (!isLoading) {
+            hostStats = readHostSystemStats(context)
+        }
+    }
+
+    val effectiveSearchVisible = showSearchBar || distros.size > 3
+    val filteredDistros = remember(distros, searchQuery, effectiveSearchVisible) {
+        val q = searchQuery.trim().lowercase()
+        if (!effectiveSearchVisible || q.isEmpty()) {
+            distros
+        } else {
+            distros.filter {
+                it.distro.name.lowercase().contains(q) ||
+                    it.distro.distroType.lowercase().contains(q) ||
+                    it.distro.rootfsPath.lowercase().contains(q) ||
+                    it.distro.badgeText.lowercase().contains(q)
+            }
+        }
+    }
+
+    val anyMounted = distros.any { it.mountedCount > 0 }
+    val sessionCountByDistro = remember(activeSessions) {
+        activeSessions.groupingBy { it.distro.id }.eachCount()
+    }
 
     Scaffold(
         containerColor = cs.background,
@@ -119,18 +188,17 @@ fun HomeScreen(
                     }
                 },
                 actions = {
-                    IconButton(onClick = onRefresh, enabled = !isLoading) {
-                        if (isLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh"
-                            )
-                        }
+                    IconButton(onClick = onOpenHostShell) {
+                        Icon(
+                            imageVector = Icons.Rounded.Terminal,
+                            contentDescription = "Android Root Shell"
+                        )
+                    }
+                    IconButton(onClick = { showSettingsDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.Settings,
+                            contentDescription = "Settings"
+                        )
                     }
                     IconButton(onClick = { showAboutDialog = true }) {
                         Icon(
@@ -151,121 +219,229 @@ fun HomeScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        PullToRefreshBox(
+            isRefreshing = isLoading,
+            onRefresh = onRefresh,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            if (isLoading) {
-                LinearProgressIndicator(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SummaryStatCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.Dns,
-                    label = "Distros",
-                    value = "${distros.size}"
-                )
-                SummaryStatCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.Storage,
-                    label = "Mounted",
-                    value = "${distros.count { it.isFullyMounted }}/${distros.size}"
-                )
-                SummaryStatCard(
-                    modifier = Modifier.weight(1f),
-                    icon = Icons.Rounded.VerifiedUser,
-                    label = "SELinux",
-                    value = rootStatus.selinuxMode.take(10).ifBlank { "OK" }
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Installed Linux Distros",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = "Tap for details",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = cs.onSurfaceVariant
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (distros.isEmpty() && !isLoading) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            imageVector = Icons.Rounded.Memory,
-                            contentDescription = null,
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(48.dp)
+                // Top 3 Summary Stats
+                item(key = "summary_stats") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        SummaryStatCard(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Dns,
+                            label = "Distros",
+                            value = "${distros.size}"
                         )
-                        Spacer(modifier = Modifier.height(12.dp))
+                        SummaryStatCard(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.Storage,
+                            label = "Mounted",
+                            value = "${distros.count { it.isFullyMounted }}/${distros.size}"
+                        )
+                        SummaryStatCard(
+                            modifier = Modifier.weight(1f),
+                            icon = Icons.Rounded.VerifiedUser,
+                            label = "SELinux",
+                            value = rootStatus.selinuxMode.take(10).ifBlank { "OK" }
+                        )
+                    }
+                }
+
+                // Compact Host Resource Monitor Card (RAM, /data Storage, Local IP)
+                if (hostStats != null) {
+                    item(key = "host_monitor") {
+                        HostResourceMonitorCard(
+                            stats = hostStats!!,
+                            onCopyIp = { ip ->
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("ChLinux IP", ip))
+                                Toast.makeText(context, "Copied IP: $ip", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
+                }
+
+                // Active PTY Sessions Banner
+                if (activeSessions.isNotEmpty()) {
+                    item(key = "active_sessions_banner") {
+                        ActiveSessionsBanner(
+                            sessions = activeSessions,
+                            wakeLockCount = wakeLockHolders.size,
+                            onResume = { onResumeSession(activeSessions.last()) },
+                            onCloseAll = onCloseAllSessions
+                        )
+                    }
+                }
+
+                // Section Header + Unmount All + Search Toggle
+                item(key = "section_header") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
                         Text(
-                            text = "No distros installed",
-                            style = MaterialTheme.typography.titleMedium
+                            text = "Installed Linux Distros",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f)
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "Tap Add Distro to install a Linux chroot environment.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                        Button(onClick = onAddDistro) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Add Distro")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (distros.size in 2..3) {
+                                IconButton(
+                                    onClick = {
+                                        showSearchBar = !showSearchBar
+                                        if (!showSearchBar) searchQuery = ""
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (showSearchBar) Icons.Rounded.Close else Icons.Rounded.Search,
+                                        contentDescription = "Filter distros",
+                                        modifier = Modifier.size(18.dp),
+                                        tint = cs.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (anyMounted) {
+                                TextButton(
+                                    onClick = onUnmountAllDistros,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PowerSettingsNew,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Unmount All",
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    items(distros, key = { it.distro.id }) { item ->
+
+                // Quick Search / Filter Bar
+                if (effectiveSearchVisible) {
+                    item(key = "search_bar") {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search installed distros...") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Rounded.Search,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                            trailingIcon = if (searchQuery.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Close,
+                                            contentDescription = "Clear search",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            } else null,
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+
+                // Empty State vs Distro List
+                if (distros.isEmpty() && !isLoading) {
+                    item(key = "empty_state") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Memory,
+                                    contentDescription = null,
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(48.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "No distros installed",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Tap Add Distro to install a Linux chroot environment.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(modifier = Modifier.height(16.dp))
+                                Button(onClick = onAddDistro) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Add Distro")
+                                }
+                            }
+                        }
+                    }
+                } else if (filteredDistros.isEmpty() && searchQuery.isNotBlank()) {
+                    item(key = "no_search_matches") {
+                        Text(
+                            text = "No distros match \"$searchQuery\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp)
+                        )
+                    }
+                } else {
+                    items(filteredDistros, key = { it.distro.id }) { item ->
                         InstalledDistroCard(
                             item = item,
-                            onClick = { onSelectDistro(item.distro) }
+                            activeSessionCount = sessionCountByDistro[item.distro.id] ?: 0,
+                            onClick = { onSelectDistro(item.distro) },
+                            onQuickMountToggle = { onQuickToggleMount(item) },
+                            onQuickOpenTerminal = { onQuickOpenTerminal(item.distro) }
                         )
                     }
                 }
             }
         }
+    }
+
+    if (showSettingsDialog) {
+        SettingsDialog(onDismiss = { showSettingsDialog = false })
     }
 
     if (showAboutDialog) {
@@ -310,7 +486,7 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
-                        text = "ChLinux is an open-source, root-powered Linux chroot manager and native PTY terminal emulator for Android. It lets you install and manage ARM64 Linux distributions, control required partition mounts (/dev, /dev/pts, /dev/shm, /proc, /sys, /system, /sdcard), create backups and custom bind mounts, pin distro shortcuts, and run multi-tab chroot terminal sessions with command snippets and per-session WakeLock support.",
+                        text = "ChLinux is an open-source, root-powered Linux chroot manager and native PTY terminal emulator for Android. It lets you install and manage ARM64 Linux distributions, control required partition mounts (/dev, /dev/pts, /dev/shm, /proc, /sys, /system, /sdcard), create backups and custom bind mounts, pin distro shortcuts, and run multi-tab chroot or host root terminal sessions with command snippets and per-session WakeLock support.",
                         style = MaterialTheme.typography.bodySmall,
                         color = cs.onSurfaceVariant
                     )
@@ -369,7 +545,7 @@ fun HomeScreen(
                                 )
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                    contentDescription = "Open GitHub repository",
+                                    contentDescription = "Open GitHub",
                                     tint = cs.onSecondaryContainer,
                                     modifier = Modifier.size(13.dp)
                                 )
@@ -388,20 +564,219 @@ fun HomeScreen(
 }
 
 @Composable
+private fun HostResourceMonitorCard(
+    stats: HostSystemStats,
+    onCopyIp: (String) -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.elevatedCardColors(containerColor = cs.surfaceContainerLow)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                // RAM Usage
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "RAM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "${stats.ramUsedFormatted} / ${stats.ramTotalFormatted}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { stats.ramFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                    )
+                }
+
+                // /data Storage Usage
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "/data Free",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = stats.storageFreeFormatted,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { stats.storageFraction },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Wifi,
+                        contentDescription = null,
+                        tint = cs.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Text(
+                        text = "Local IP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+
+                val hasIp = stats.localIp != "Offline"
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (hasIp) cs.secondaryContainer else cs.surfaceVariant,
+                    modifier = if (hasIp) {
+                        Modifier.clickable { onCopyIp(stats.localIp) }
+                    } else Modifier
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = stats.localIp,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = if (hasIp) cs.onSecondaryContainer else cs.onSurfaceVariant
+                        )
+                        if (hasIp) {
+                            Icon(
+                                imageVector = Icons.Rounded.ContentCopy,
+                                contentDescription = "Copy IP",
+                                tint = cs.onSecondaryContainer,
+                                modifier = Modifier.size(12.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveSessionsBanner(
+    sessions: List<PtySession>,
+    wakeLockCount: Int,
+    onResume: () -> Unit,
+    onCloseAll: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = cs.secondaryContainer)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Terminal,
+                contentDescription = null,
+                tint = cs.onSecondaryContainer,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${sessions.size} Active Session${if (sessions.size > 1) "s" else ""}",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = cs.onSecondaryContainer
+                )
+                val names = sessions.map { it.distro.name }.distinct().joinToString(", ")
+                val suffix = if (wakeLockCount > 0) " • $wakeLockCount WakeLock" else ""
+                Text(
+                    text = "$names$suffix",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = cs.onSecondaryContainer.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            FilledTonalButton(
+                onClick = onResume,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text("Resume", style = MaterialTheme.typography.labelMedium)
+            }
+            IconButton(
+                onClick = onCloseAll,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close all sessions",
+                    tint = cs.onSecondaryContainer,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun SummaryStatCard(
-    modifier: Modifier,
+    modifier: Modifier = Modifier,
     icon: ImageVector,
     label: String,
     value: String
 ) {
     val cs = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    var showAboutDialog by remember { mutableStateOf(false) }
     ElevatedCard(
         modifier = modifier,
-        colors = CardDefaults.elevatedCardColors(
-            containerColor = cs.surfaceContainerLow
-        )
+        colors = CardDefaults.elevatedCardColors(containerColor = cs.surfaceContainerLow)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Icon(
@@ -410,11 +785,12 @@ private fun SummaryStatCard(
                 tint = cs.primary,
                 modifier = Modifier.size(18.dp)
             )
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Text(
                 text = value,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                fontFamily = FontFamily.Monospace,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -430,11 +806,12 @@ private fun SummaryStatCard(
 @Composable
 private fun InstalledDistroCard(
     item: DistroOverviewItem,
-    onClick: () -> Unit
+    activeSessionCount: Int,
+    onClick: () -> Unit,
+    onQuickMountToggle: () -> Unit,
+    onQuickOpenTerminal: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    var showAboutDialog by remember { mutableStateOf(false) }
     val distro = item.distro
 
     ElevatedCard(
@@ -443,13 +820,13 @@ private fun InstalledDistroCard(
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = cs.primaryContainer,
-                modifier = Modifier.size(48.dp)
+                modifier = Modifier.size(46.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
@@ -462,31 +839,46 @@ private fun InstalledDistroCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = distro.name,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (item.activeSession) {
+                    if (activeSessionCount > 0) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
                             color = cs.tertiaryContainer
                         ) {
                             Text(
-                                text = "PTY",
+                                text = if (activeSessionCount > 1) "${activeSessionCount} PTY" else "PTY",
                                 color = cs.onTertiaryContainer,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                    if (distro.autoMountOnBoot) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = cs.secondaryContainer
+                        ) {
+                            Text(
+                                text = "BOOT",
+                                color = cs.onSecondaryContainer,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                         }
                     }
@@ -502,11 +894,11 @@ private fun InstalledDistroCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(5.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     Text(
                         text = "Mounts ${item.mountedCount}/${item.totalMounts}",
@@ -541,11 +933,106 @@ private fun InstalledDistroCard(
                 }
             }
 
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = null,
-                tint = cs.onSurfaceVariant
-            )
+            Spacer(modifier = Modifier.width(6.dp))
+
+            // Quick Actions: Mount/Unmount + Direct Terminal
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilledTonalIconButton(
+                    onClick = onQuickMountToggle,
+                    modifier = Modifier.size(36.dp),
+                    colors = if (item.isFullyMounted) {
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.secondaryContainer,
+                            contentColor = cs.onSecondaryContainer
+                        )
+                    } else {
+                        IconButtonDefaults.filledTonalIconButtonColors(
+                            containerColor = cs.surfaceVariant,
+                            contentColor = cs.onSurfaceVariant
+                        )
+                    }
+                ) {
+                    Icon(
+                        imageVector = if (item.isFullyMounted) {
+                            Icons.Rounded.PowerSettingsNew
+                        } else {
+                            Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = if (item.isFullyMounted) "Unmount partitions" else "Mount partitions",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                FilledTonalIconButton(
+                    onClick = onQuickOpenTerminal,
+                    modifier = Modifier.size(36.dp),
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = cs.primaryContainer,
+                        contentColor = cs.onPrimaryContainer
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Terminal,
+                        contentDescription = "Open Terminal",
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
+}
+
+private suspend fun readHostSystemStats(context: Context): HostSystemStats =
+    withContext(Dispatchers.IO) {
+        val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        val memInfo = ActivityManager.MemoryInfo()
+        am.getMemoryInfo(memInfo)
+        val ramTotal = memInfo.totalMem.coerceAtLeast(1L)
+        val ramUsed = (ramTotal - memInfo.availMem).coerceAtLeast(0L)
+        val ramFrac = (ramUsed.toFloat() / ramTotal.toFloat()).coerceIn(0f, 1f)
+
+        val statFs = runCatching { StatFs("/data") }.getOrNull()
+        val storageTotal = statFs?.totalBytes?.coerceAtLeast(1L) ?: 1L
+        val storageFree = statFs?.availableBytes?.coerceAtLeast(0L) ?: 0L
+        val storageUsed = (storageTotal - storageFree).coerceAtLeast(0L)
+        val storageFrac = (storageUsed.toFloat() / storageTotal.toFloat()).coerceIn(0f, 1f)
+
+        val localIp = detectLocalIpv4Address()
+
+        HostSystemStats(
+            ramUsedFormatted = ChrootManager.formatBytes(ramUsed),
+            ramTotalFormatted = ChrootManager.formatBytes(ramTotal),
+            ramFraction = ramFrac,
+            storageFreeFormatted = ChrootManager.formatBytes(storageFree),
+            storageTotalFormatted = ChrootManager.formatBytes(storageTotal),
+            storageFraction = storageFrac,
+            localIp = localIp
+        )
+    }
+
+private fun detectLocalIpv4Address(): String {
+    return runCatching {
+        val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+        val preferred = interfaces.sortedBy { iface ->
+            when {
+                iface.name.startsWith("wlan") -> 0
+                iface.name.startsWith("eth") -> 1
+                iface.name.startsWith("rndis") || iface.name.startsWith("ap") -> 2
+                else -> 3
+            }
+        }
+        for (iface in preferred) {
+            if (!iface.isUp || iface.isLoopback) continue
+            for (addr in iface.inetAddresses.toList()) {
+                if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                    val host = addr.hostAddress
+                    if (!host.isNullOrBlank()) return@runCatching host
+                }
+            }
+        }
+        "Offline"
+    }.getOrDefault("Offline")
 }

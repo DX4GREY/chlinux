@@ -106,6 +106,19 @@ object ChrootSessionManager {
         publishAndSync()
     }
 
+    /**
+     * Closes ALL active sessions across all distros and host root shells.
+     */
+    fun closeAllSessions() {
+        val toClose = synchronized(lock) {
+            val all = sessionList.toList()
+            sessionList.clear()
+            all
+        }
+        toClose.forEach { it.close() }
+        publishAndSync()
+    }
+
     fun findSessionById(sessionId: String): PtySession? {
         return synchronized(lock) {
             sessionList.firstOrNull { it.sessionId == sessionId }

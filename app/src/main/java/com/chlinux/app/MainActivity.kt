@@ -31,6 +31,7 @@ import com.chlinux.app.root.RootManager
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.service.ChrootTerminalService
 import com.chlinux.app.terminal.ChrootSessionManager
+import com.chlinux.app.terminal.TerminalPrefs
 import com.chlinux.app.ui.components.ProcessingOverlay
 import com.chlinux.app.ui.components.SplashScreen
 import com.chlinux.app.ui.screens.DistroDetailScreen
@@ -77,12 +78,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        TerminalPrefs.init(this)
         ChrootSessionManager.init(this)
         ensureNotificationPermission()
         handleNavigationIntent(intent)
         enableEdgeToEdge()
         setContent {
-            ChLinuxTheme {
+            val themeMode by TerminalPrefs.themeMode.collectAsState()
+            ChLinuxTheme(themeMode = themeMode) {
                 ChLinuxApp(
                     pendingOpenTerminal = pendingOpenTerminal,
                     onConsumedPendingOpen = { pendingOpenTerminal.value = null }
@@ -301,7 +304,12 @@ private fun ChLinuxApp(
     BackHandler(enabled = route !is AppRoute.Splash && route !is AppRoute.RootGate && route !is AppRoute.Home) {
         when (val current = route) {
             is AppRoute.Terminal -> {
-                route = AppRoute.DistroDetail(current.distro)
+                if (current.distro.isHostShell) {
+                    route = AppRoute.Home
+                    scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+                } else {
+                    route = AppRoute.DistroDetail(current.distro)
+                }
             }
             is AppRoute.DistroDetail -> {
                 route = AppRoute.Home
@@ -359,6 +367,78 @@ private fun ChLinuxApp(
                     },
                     onSelectDistro = { selected ->
                         route = AppRoute.DistroDetail(selected)
+                    },
+                    onQuickOpenTerminal = { targetDistro ->
+                        scope.launch {
+                            val statuses = ChrootManager.getMountStatuses(targetDistro)
+                            if (statuses.any { !it.isMounted }) {
+                                shortcutBusyMessage = "Mounting ${targetDistro.name}..."
+                                val (ok, msg) = ChrootManager.mountAll(targetDistro)
+                                shortcutBusyMessage = null
+                                if (!ok) {
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                                refreshHomeDistros(forceSizeRefresh = false)
+                            }
+                            val session = ChrootSessionManager.getOrCreateSessionForDistro(targetDistro)
+                            if (!session.isRunning.value && session.exitCode.value == null) {
+                                session.start()
+                            }
+                            route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
+                        }
+                    },
+                    onQuickToggleMount = { item ->
+                        scope.launch {
+                            val distro = item.distro
+                            val result = if (item.isFullyMounted) {
+                                shortcutBusyMessage = "Unmounting ${distro.name}..."
+                                ChrootSessionManager.closeSessionsForDistro(distro.id)
+                                ChrootManager.unmountAll(distro, killProcessesFirst = true)
+                            } else {
+                                shortcutBusyMessage = "Mounting ${distro.name}..."
+                                ChrootManager.mountAll(distro)
+                            }
+                            shortcutBusyMessage = null
+                            Toast.makeText(context, result.second, Toast.LENGTH_SHORT).show()
+                            refreshHomeDistros(forceSizeRefresh = false)
+                        }
+                    },
+                    onUnmountAllDistros = {
+                        scope.launch {
+                            val mounted = distroOverviews.filter { it.mountedCount > 0 }
+                            if (mounted.isEmpty()) return@launch
+                            shortcutBusyMessage = "Unmounting ${mounted.size} distro(s)..."
+                            var okCount = 0
+                            for (item in mounted) {
+                                ChrootSessionManager.closeSessionsForDistro(item.distro.id)
+                                val (ok, _) = ChrootManager.unmountAll(item.distro, killProcessesFirst = true)
+                                if (ok) okCount++
+                            }
+                            shortcutBusyMessage = null
+                            Toast.makeText(
+                                context,
+                                "Unmounted $okCount/${mounted.size} distro(s)",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            refreshHomeDistros(forceSizeRefresh = false)
+                        }
+                    },
+                    onOpenHostShell = {
+                        val hostDistro = InstalledDistro.androidHostShell()
+                        val session = ChrootSessionManager.getOrCreateSessionForDistro(hostDistro)
+                        if (!session.isRunning.value && session.exitCode.value == null) {
+                            session.start()
+                        }
+                        route = AppRoute.Terminal(hostDistro, sessionId = session.sessionId)
+                    },
+                    onResumeSession = { sess ->
+                        route = AppRoute.Terminal(sess.distro, sessionId = sess.sessionId)
+                    },
+                    onCloseAllSessions = {
+                        ChrootSessionManager.closeAllSessions()
+                        Toast.makeText(context, "Closed all terminal sessions", Toast.LENGTH_SHORT).show()
+                        scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
                     }
                 )
             }
@@ -394,7 +474,12 @@ private fun ChLinuxApp(
                     distro = current.distro,
                     initialSessionId = current.sessionId,
                     onBack = {
-                        route = AppRoute.DistroDetail(current.distro)
+                        if (current.distro.isHostShell) {
+                            route = AppRoute.Home
+                            scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+                        } else {
+                            route = AppRoute.DistroDetail(current.distro)
+                        }
                     }
                 )
             }
