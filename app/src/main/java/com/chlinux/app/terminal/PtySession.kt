@@ -129,6 +129,7 @@ class PtySession(
 
         val readerThread = Thread({
             val buf = ByteArray(8192)
+            var syncedAfterFirstRead = false
             try {
                 while (!closed.get()) {
                     val currentFd = ptmFd
@@ -137,6 +138,10 @@ class PtySession(
                     if (n > 0) {
                         emulator.appendBytes(buf, n)
                         notifyDirty()
+                        if (!syncedAfterFirstRead) {
+                            syncedAfterFirstRead = true
+                            scheduleRootSigwinch()
+                        }
                     } else {
                         break
                     }
@@ -205,15 +210,13 @@ class PtySession(
         val slavePath = ptsName ?: return
         winchJob?.cancel()
         winchJob = sessionScope.launch {
-            delay(70L)
+            delay(50L)
             if (!_isRunning.value || closed.get()) return@launch
-            val quotedPts = RootManager.shellQuote(slavePath)
             val cmd = """
-                PIDS="$(ls -l /proc/[0-9]*/fd/0 2>/dev/null | grep -F " -> $slavePath" | sed -E 's|.*/proc/([0-9]+)/.*|\1|')"
+                PIDS="$(ls -l /proc/[0-9]*/fd/0 /proc/[0-9]*/fd/1 /proc/[0-9]*/fd/2 2>/dev/null | grep -E " -> ${slavePath}$" | sed -E 's|.*/proc/([0-9]+)/.*|\1|' | sort -u)"
                 if [ -n "${'$'}PIDS" ]; then
-                    kill -WINCH ${'$'}PIDS 2>/dev/null || kill -28 ${'$'}PIDS 2>/dev/null || true
+                    kill -28 ${'$'}PIDS 2>/dev/null || kill -WINCH ${'$'}PIDS 2>/dev/null || true
                 fi
-                : ${quotedPts}
             """.trimIndent()
             RootManager.execFast(cmd)
         }

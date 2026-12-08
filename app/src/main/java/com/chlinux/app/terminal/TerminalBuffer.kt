@@ -6,9 +6,13 @@ class TerminalRow(cols: Int) {
     var bg: IntArray = IntArray(cols) { TerminalColors.DEFAULT_BG }
     var flags: ByteArray = ByteArray(cols)
 
+    /** True when this row wrapped automatically at the right margin (soft wrap), false on hard newline. */
+    var softWrapped: Boolean = false
+
     val size: Int get() = chars.size
 
     fun clear(fillFg: Int = TerminalColors.DEFAULT_FG, fillBg: Int = TerminalColors.DEFAULT_BG) {
+        softWrapped = false
         clearRange(0, chars.size, fillFg, fillBg)
     }
 
@@ -26,6 +30,9 @@ class TerminalRow(cols: Int) {
             bg[i] = fillBg
             flags[i] = 0
         }
+        if (e >= chars.size) {
+            softWrapped = false
+        }
     }
 
     fun setCell(col: Int, codePoint: Int, cellFg: Int, cellBg: Int, cellFlags: Byte) {
@@ -42,12 +49,13 @@ class TerminalRow(cols: Int) {
         System.arraycopy(other.fg, 0, fg, 0, len)
         System.arraycopy(other.bg, 0, bg, 0, len)
         System.arraycopy(other.flags, 0, flags, 0, len)
+        softWrapped = other.softWrapped
         if (len < chars.size) {
             clearRange(len, chars.size)
         }
     }
 
-    fun resize(newCols: Int) {
+    fun resizeNoReflow(newCols: Int) {
         if (newCols == chars.size) return
         val newChars = IntArray(newCols) { ' '.code }
         val newFg = IntArray(newCols) { TerminalColors.DEFAULT_FG }
@@ -62,6 +70,19 @@ class TerminalRow(cols: Int) {
         fg = newFg
         bg = newBg
         flags = newFlags
+    }
+
+    fun usedLength(): Int {
+        if (softWrapped) return chars.size
+        var end = chars.size
+        while (end > 0) {
+            val i = end - 1
+            if (chars[i] != ' '.code || bg[i] != TerminalColors.DEFAULT_BG || flags[i].toInt() != 0) {
+                break
+            }
+            end--
+        }
+        return end
     }
 
     fun cloneRow(): TerminalRow {
@@ -97,6 +118,7 @@ class TerminalBuffer(
     private val scrollback: ArrayDeque<TerminalRow> = ArrayDeque()
 
     val scrollbackSize: Int get() = scrollback.size
+    val totalLines: Int get() = scrollback.size + rows
 
     fun getScreenRow(row: Int): TerminalRow = screen[row.coerceIn(0, rows - 1)]
 
@@ -172,70 +194,179 @@ class TerminalBuffer(
     }
 
     /**
-     * Resizes the terminal screen while preserving cursor visibility and scrollback:
-     * - When shrinking below cursorRow, excess top lines move into scrollback so bottom content stays visible.
-     * - When growing, lines from scrollback are pulled back onto the top of the screen so no empty gap appears.
-     * Returns the new adjusted cursor row.
+     * Resizes the terminal buffer cleanly:
+     * - On main buffer (maxScrollback > 0) when column count changes: performs full Termux/xterm
+     *   soft-wrap reflow across scrollback + screen so zooming in/out NEVER chops or loses text!
+     * - On alt buffer (maxScrollback == 0): direct grid resize so full-screen TUI apps redraw via SIGWINCH.
+     * Returns Pair(newCursorRow, newCursorCol).
      */
-    fun resizePreservingCursor(newRows: Int, newCols: Int, currentCursorRow: Int): Int {
+    fun resizePreservingCursor(
+        newRows: Int,
+        newCols: Int,
+        currentCursorRow: Int,
+        currentCursorCol: Int
+    ): Pair<Int, Int> {
         val r = newRows.coerceAtLeast(4)
         val c = newCols.coerceAtLeast(10)
-        if (r == rows && c == cols) return currentCursorRow.coerceIn(0, r - 1)
-
-        for (row in screen) {
-            row.resize(c)
+        if (r == rows && c == cols) {
+            return currentCursorRow.coerceIn(0, r - 1) to currentCursorCol.coerceIn(0, c - 1)
         }
 
-        if (r == rows) {
+        // Alt screen (no scrollback): resize grid directly without reflow
+        if (maxScrollback <= 0) {
+            for (row in screen) {
+                row.resizeNoReflow(c)
+            }
+            val newScreen = Array(r) { idx ->
+                if (idx < screen.size) screen[idx] else TerminalRow(c)
+            }
+            screen = newScreen
+            rows = r
             cols = c
-            return currentCursorRow.coerceIn(0, r - 1)
+            return currentCursorRow.coerceIn(0, r - 1) to currentCursorCol.coerceIn(0, c - 1)
         }
 
-        var adjustedCursor = currentCursorRow.coerceIn(0, rows - 1)
+        // Main screen: combine scrollback + active screen rows up to the last used/cursor row
+        val oldScrollSize = scrollback.size
+        val cursorAbsRow = oldScrollSize + currentCursorRow.coerceIn(0, rows - 1)
+        val clampedCursorCol = currentCursorCol.coerceIn(0, cols - 1)
 
-        if (r < rows) {
-            // Shrinking vertically (e.g. keyboard opened)
-            val overflow = (adjustedCursor - (r - 1)).coerceAtLeast(0)
-            if (overflow > 0 && maxScrollback > 0) {
-                for (i in 0 until overflow) {
-                    scrollback.addLast(screen[i].cloneRow())
-                    while (scrollback.size > maxScrollback) {
-                        scrollback.removeFirst()
-                    }
+        // Find last non-empty screen row (at least cursor row)
+        var lastScreenRow = currentCursorRow.coerceIn(0, rows - 1)
+        for (i in rows - 1 downTo lastScreenRow) {
+            if (screen[i].usedLength() > 0) {
+                lastScreenRow = i
+                break
+            }
+        }
+
+        val combinedCount = oldScrollSize + lastScreenRow + 1
+        val allOldRows = ArrayList<TerminalRow>(combinedCount)
+        allOldRows.addAll(scrollback)
+        for (i in 0..lastScreenRow) {
+            allOldRows.add(screen[i])
+        }
+
+        val reflowed = ArrayList<TerminalRow>(combinedCount + 16)
+        var newCursorAbsRow = 0
+        var newCursorCol = 0
+
+        var idx = 0
+        while (idx < allOldRows.size) {
+            val logicalStart = idx
+            while (idx < allOldRows.size - 1 && allOldRows[idx].softWrapped) {
+                idx++
+            }
+            val logicalEnd = idx
+            idx++
+
+            // Measure total cells in this logical line & find cursor offset if cursor lies here
+            var cursorOffsetInLogical = -1
+            var totalCells = 0
+            for (li in logicalStart..logicalEnd) {
+                val row = allOldRows[li]
+                val segLen = if (li < logicalEnd) row.size else row.usedLength()
+                if (li == cursorAbsRow) {
+                    cursorOffsetInLogical = totalCells + clampedCursorCol
+                }
+                totalCells += segLen
+            }
+
+            if (cursorOffsetInLogical >= 0 && cursorOffsetInLogical > totalCells) {
+                totalCells = cursorOffsetInLogical
+            }
+
+            if (totalCells == 0) {
+                val emptyRow = TerminalRow(c)
+                if (cursorOffsetInLogical >= 0) {
+                    newCursorAbsRow = reflowed.size
+                    newCursorCol = 0
+                }
+                reflowed.add(emptyRow)
+                continue
+            }
+
+            // Copy all cells of this logical line into temporary flat arrays
+            val flatChars = IntArray(totalCells) { ' '.code }
+            val flatFg = IntArray(totalCells) { TerminalColors.DEFAULT_FG }
+            val flatBg = IntArray(totalCells) { TerminalColors.DEFAULT_BG }
+            val flatFlags = ByteArray(totalCells)
+
+            var pos = 0
+            for (li in logicalStart..logicalEnd) {
+                val row = allOldRows[li]
+                val segLen = if (li < logicalEnd) row.size else row.usedLength()
+                val copyLen = minOf(segLen, totalCells - pos)
+                if (copyLen > 0) {
+                    System.arraycopy(row.chars, 0, flatChars, pos, copyLen)
+                    System.arraycopy(row.fg, 0, flatFg, pos, copyLen)
+                    System.arraycopy(row.bg, 0, flatBg, pos, copyLen)
+                    System.arraycopy(row.flags, 0, flatFlags, pos, copyLen)
+                    pos += copyLen
                 }
             }
-            val newScreen = Array(r) { idx ->
-                val srcIdx = idx + overflow
-                if (srcIdx in screen.indices) screen[srcIdx] else TerminalRow(c)
+
+            // Slice logical line into chunks of width `c`
+            var chunkStart = 0
+            while (chunkStart < totalCells) {
+                val chunkEnd = minOf(chunkStart + c, totalCells)
+                val chunkLen = chunkEnd - chunkStart
+                val outRow = TerminalRow(c)
+                System.arraycopy(flatChars, chunkStart, outRow.chars, 0, chunkLen)
+                System.arraycopy(flatFg, chunkStart, outRow.fg, 0, chunkLen)
+                System.arraycopy(flatBg, chunkStart, outRow.bg, 0, chunkLen)
+                System.arraycopy(flatFlags, chunkStart, outRow.flags, 0, chunkLen)
+                outRow.softWrapped = chunkEnd < totalCells
+
+                if (cursorOffsetInLogical in chunkStart until chunkEnd) {
+                    newCursorAbsRow = reflowed.size
+                    newCursorCol = (cursorOffsetInLogical - chunkStart).coerceIn(0, c - 1)
+                }
+                reflowed.add(outRow)
+                chunkStart = chunkEnd
             }
-            screen = newScreen
-            adjustedCursor = (adjustedCursor - overflow).coerceIn(0, r - 1)
+
+            if (cursorOffsetInLogical == totalCells) {
+                if (totalCells % c == 0 && totalCells > 0) {
+                    // Cursor sits at start of next wrapped row
+                    newCursorAbsRow = reflowed.size
+                    newCursorCol = 0
+                    val extra = TerminalRow(c)
+                    reflowed.last().softWrapped = true
+                    reflowed.add(extra)
+                } else {
+                    newCursorAbsRow = reflowed.size - 1
+                    newCursorCol = (totalCells % c).coerceIn(0, c - 1)
+                }
+            }
+        }
+
+        // Partition reflowed lines back into scrollback + r visible screen rows
+        scrollback.clear()
+        val newScreen = Array(r) { TerminalRow(c) }
+        val finalCursorRow: Int
+
+        if (reflowed.size <= r) {
+            for (i in reflowed.indices) {
+                newScreen[i] = reflowed[i]
+            }
+            finalCursorRow = newCursorAbsRow.coerceIn(0, r - 1)
         } else {
-            // Growing vertically (e.g. keyboard closed)
-            val extra = r - rows
-            val pullCount = if (maxScrollback > 0) minOf(extra, scrollback.size) else 0
-            val pulled = ArrayList<TerminalRow>(pullCount)
-            for (i in 0 until pullCount) {
-                val popped = scrollback.removeLast()
-                popped.resize(c)
-                pulled.add(popped)
+            val screenStart = reflowed.size - r
+            val sbStart = (screenStart - maxScrollback).coerceAtLeast(0)
+            for (i in sbStart until screenStart) {
+                scrollback.addLast(reflowed[i])
             }
-            pulled.reverse()
-
-            val newScreen = Array(r) { idx ->
-                when {
-                    idx < pullCount -> pulled[idx]
-                    idx - pullCount < screen.size -> screen[idx - pullCount]
-                    else -> TerminalRow(c)
-                }
+            for (i in 0 until r) {
+                newScreen[i] = reflowed[screenStart + i]
             }
-            screen = newScreen
-            adjustedCursor = (adjustedCursor + pullCount).coerceIn(0, r - 1)
+            finalCursorRow = (newCursorAbsRow - screenStart).coerceIn(0, r - 1)
         }
 
+        screen = newScreen
         rows = r
         cols = c
-        return adjustedCursor
+        return finalCursorRow to newCursorCol.coerceIn(0, c - 1)
     }
 
     fun dumpVisibleText(scrollOffset: Int): String {
@@ -246,8 +377,6 @@ class TerminalBuffer(
         }
         return sb.toString().trimEnd()
     }
-
-    val totalLines: Int get() = scrollback.size + rows
 
     fun getAbsoluteRow(absRow: Int): TerminalRow? {
         return when {
@@ -277,8 +406,8 @@ class TerminalBuffer(
                 val cp = row.chars[c]
                 if (cp > 0) lineSb.appendCodePoint(cp)
             }
-            sb.append(if (r == r2) lineSb.toString().trimEnd() else lineSb.toString().trimEnd())
-            if (r < r2) sb.append('\n')
+            sb.append(lineSb.toString().trimEnd())
+            if (r < r2 && !row.softWrapped) sb.append('\n')
         }
         return sb.toString()
     }

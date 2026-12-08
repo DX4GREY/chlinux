@@ -79,11 +79,17 @@ class TerminalEmulator(
         rows = r
         cols = c
         if (usingAltScreen) {
-            mainBuffer.resizePreservingCursor(r, c, savedMainCursorRow)
-            cursorRow = altBuffer.resizePreservingCursor(r, c, cursorRow)
+            val (mainRow, mainCol) = mainBuffer.resizePreservingCursor(r, c, savedMainCursorRow, savedMainCursorCol)
+            savedMainCursorRow = mainRow
+            savedMainCursorCol = mainCol
+            val (altRow, altCol) = altBuffer.resizePreservingCursor(r, c, cursorRow, cursorCol)
+            cursorRow = altRow
+            cursorCol = altCol
         } else {
-            cursorRow = mainBuffer.resizePreservingCursor(r, c, cursorRow)
-            altBuffer.resizePreservingCursor(r, c, 0)
+            val (mainRow, mainCol) = mainBuffer.resizePreservingCursor(r, c, cursorRow, cursorCol)
+            cursorRow = mainRow
+            cursorCol = mainCol
+            altBuffer.resizePreservingCursor(r, c, 0, 0)
         }
         scrollTop = 0
         scrollBottom = rows - 1
@@ -544,8 +550,9 @@ class TerminalEmulator(
     private fun putChar(cp: Int) {
         if (wrapPending) {
             wrapPending = false
+            activeBuffer.getScreenRow(cursorRow).softWrapped = true
             cursorCol = 0
-            lineFeed()
+            lineFeed(isSoftWrap = true)
         }
         val row = activeBuffer.getScreenRow(cursorRow)
         row.setCell(cursorCol, cp, currentFg, currentBg, currentFlags)
@@ -556,7 +563,10 @@ class TerminalEmulator(
         }
     }
 
-    private fun lineFeed() {
+    private fun lineFeed(isSoftWrap: Boolean = false) {
+        if (!isSoftWrap) {
+            activeBuffer.getScreenRow(cursorRow).softWrapped = false
+        }
         wrapPending = false
         if (cursorRow == scrollBottom) {
             activeBuffer.scrollUp(scrollTop, scrollBottom, 1, !usingAltScreen, currentFg, currentBg)
