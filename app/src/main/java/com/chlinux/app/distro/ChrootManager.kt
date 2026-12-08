@@ -543,7 +543,6 @@ EOF
     fun buildChrootEntryCommand(distro: InstalledDistro): String {
         val root = distro.rootfsPath.trimEnd('/')
         val chrootBin = RootManager.cachedChrootBinary
-        val bb = RootManager.cachedBusyBox
         val preferredShell = distro.defaultShell.ifBlank { "/bin/bash" }
 
         return """
@@ -567,11 +566,7 @@ EOF
             export COLORTERM="truecolor"
             export LANG="C.UTF-8"
             export TMPDIR="/tmp"
-            SETSID_PREFIX=""
-            if [ -n ${sq(bb.orEmpty())} ] && ${sq(bb.orEmpty())} setsid --help >/dev/null 2>&1; then
-                SETSID_PREFIX="${bb.orEmpty()} setsid -c"
-            fi
-            exec ${'$'}SETSID_PREFIX $chrootBin "${'$'}ROOTFS" "${'$'}SHELL_BIN" -l
+            exec $chrootBin "${'$'}ROOTFS" "${'$'}SHELL_BIN" -l
         """.trimIndent()
     }
 
