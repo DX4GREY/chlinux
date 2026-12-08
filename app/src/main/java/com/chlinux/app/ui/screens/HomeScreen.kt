@@ -295,7 +295,7 @@ fun HomeScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Version 1.0.0",
+                            text = "Version 1.0.1",
                             style = MaterialTheme.typography.labelMedium,
                             color = cs.onSurfaceVariant
                         )
