@@ -43,7 +43,23 @@ jobs:
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
 
+      - name: Decode Release Keystore (if configured)
+        env:
+          KEYSTORE_B64: ${{ secrets.CHLINUX_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/chlinux-release.jks"
+            echo "CHLINUX_KEYSTORE_PATH=${RUNNER_TEMP}/chlinux-release.jks" >> "$GITHUB_ENV"
+            echo "Using persistent ChLinux release keystore."
+          else
+            echo "WARNING: CHLINUX_KEYSTORE_BASE64 secret not set; falling back to debug keystore."
+          fi
+
       - name: Build Release APK
+        env:
+          CHLINUX_KEYSTORE_PASSWORD: ${{ secrets.CHLINUX_KEYSTORE_PASSWORD }}
+          CHLINUX_KEY_ALIAS: ${{ secrets.CHLINUX_KEY_ALIAS }}
+          CHLINUX_KEY_PASSWORD: ${{ secrets.CHLINUX_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
 
       - name: Prepare Release Artifacts

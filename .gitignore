@@ -31,6 +31,9 @@ obj/
 # Signing keys & secrets
 *.jks
 *.keystore
+*.p12
+*.b64
+keystore.properties
 
 # Logs & OS junk
 *.log
