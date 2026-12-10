@@ -35,7 +35,11 @@ Created by **Dx4Grey**.
   - **Custom Bind Mounts (with Read-Only `ro` option):** Add and toggle extra host-to-chroot bind mounts (e.g., USB OTG or `/data/local/tmp`), optionally mounted read-only.
   - **Rename, Clone & Backup Distro (`.tar.zst`):** Edit distro name & badge anytime, clone an existing rootfs safely, or export compressed `.tar.zst` backups to `/sdcard/Download/`.
   - **Custom Environment Variables:** Configure per-distro variables (e.g., `TZ`, `DISPLAY`, `PULSE_SERVER`, `HTTP_PROXY`) exported automatically on chroot login and startup scripts.
-  - **Linux GUI Helper (Termux-X11 & VNC) & Listening Ports:** One-tap Termux-X11 bridge setup (`/tmp/.X11-unix` + `DISPLAY=:0`), VNC `:1` start/stop controls, and live chroot listening TCP ports with tap-to-copy `IP:PORT`.
+  - **Linux Desktop (Built-in Native VNC Viewer & Termux-X11):**
+    - **Built-in Fullscreen RFB 3.8 VNC Viewer** (`ZRLE`, `Zlib`, `CopyRect`, `Raw`, `DesktopSize`, VNC DES Auth, bidirectional clipboard) with true immersive edge-to-edge fullscreen, **draggable floating control bubble**, **Trackpad & Direct Touch** modes, pinch-to-zoom, 2-finger scroll/right-click, Landscape/Portrait toggle, and floating Desktop Extra Keys (`ESC`, `TAB`, `CTRL`, `ALT`, `WIN`, `F1–F11`).
+    - **One-Tap Desktop & VNC Setup Wizard:** Installs TigerVNC + **XFCE4**, **LXQt**, or **Openbox** live in a terminal tab and configures `~/.vnc/xstartup` & `~/.vnc/passwd` automatically.
+    - **VNC Server Manager & External App Launcher:** Configure resolution (`720p`, `900p`, `1080p`, `Auto Screen`), display number, password, and Localhost vs LAN access, plus one-tap `vnc://` launch for external viewers and **Termux-X11** bridge setup.
+  - **Listening TCP Ports Viewer:** Live chroot listening TCP ports with tap-to-copy `IP:PORT`.
   - **Android Share Sheet -> Save to Chroot:** Share files or text from any Android app directly into a chosen distro folder.
   - **Custom Login User (Non-Root):** Choose any Linux user from `/etc/passwd` or create a new non-root user directly from Distro Detail.
   - **Startup Script & Local IP:** Configure custom startup commands (e.g., `sshd`, `cron`) with optional auto-run on mount, plus live local IP display for SSH access.

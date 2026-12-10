@@ -25,6 +25,8 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 
 object ChrootManager {
     const val BASE_DIR = "/data/local/chlinux"
@@ -80,6 +82,20 @@ object ChrootManager {
                     }
                 }
 
+                val vncObj = obj.optJSONObject("vncConfig")
+                val vncConfig = if (vncObj != null) {
+                    VncConfig(
+                        displayNumber = vncObj.optInt("displayNumber", 1).coerceIn(1, 99),
+                        resolution = vncObj.optString("resolution", "1280x720").ifBlank { "1280x720" },
+                        depth = vncObj.optInt("depth", 24),
+                        localhostOnly = vncObj.optBoolean("localhostOnly", true),
+                        desktopEnv = vncObj.optString("desktopEnv", "xfce4").ifBlank { "xfce4" },
+                        password = vncObj.optString("password", "")
+                    )
+                } else {
+                    VncConfig()
+                }
+
                 list.add(
                     InstalledDistro(
                         id = id,
@@ -98,7 +114,8 @@ object ChrootManager {
                         customEnvVars = customEnvVars,
                         startupScript = obj.optString("startupScript", ""),
                         autoRunStartupOnMount = obj.optBoolean("autoRunStartupOnMount", false),
-                        autoMountOnBoot = obj.optBoolean("autoMountOnBoot", false)
+                        autoMountOnBoot = obj.optBoolean("autoMountOnBoot", false),
+                        vncConfig = vncConfig
                     )
                 )
             }
@@ -132,6 +149,14 @@ object ChrootManager {
             for ((k, v) in d.customEnvVars) {
                 envObj.put(k, v)
             }
+            val vncObj = JSONObject().apply {
+                put("displayNumber", d.vncConfig.displayNumber)
+                put("resolution", d.vncConfig.resolution)
+                put("depth", d.vncConfig.depth)
+                put("localhostOnly", d.vncConfig.localhostOnly)
+                put("desktopEnv", d.vncConfig.desktopEnv)
+                put("password", d.vncConfig.password)
+            }
             val obj = JSONObject().apply {
                 put("id", d.id)
                 put("name", d.name)
@@ -150,6 +175,7 @@ object ChrootManager {
                 put("startupScript", d.startupScript)
                 put("autoRunStartupOnMount", d.autoRunStartupOnMount)
                 put("autoMountOnBoot", d.autoMountOnBoot)
+                put("vncConfig", vncObj)
             }
             arr.put(obj)
         }
@@ -665,6 +691,20 @@ CHLINUX_META_EOF
             echo "LOCAL_IP=${'$'}LOCAL_IP"
             DF_LINE="$(df -k /data 2>/dev/null | tail -n 1)"
             echo "DF=${'$'}DF_LINE"
+            VNC_BIN=0
+            for vb in /usr/bin/vncserver /usr/bin/tigervncserver /usr/bin/Xtigervnc /usr/bin/Xvnc /usr/local/bin/vncserver; do
+                if [ -x ${sq(root)}"${'$'}vb" ]; then VNC_BIN=1; break; fi
+            done
+            echo "VNC_BIN=${'$'}VNC_BIN"
+            VNC_LOCK=0
+            if [ -f ${sq("$root/tmp/.X${distro.vncConfig.displayNumber}-lock")} ]; then VNC_LOCK=1; fi
+            echo "VNC_LOCK=${'$'}VNC_LOCK"
+            VNC_PORT_HEX="$(printf '%04X' ${distro.vncConfig.port})"
+            VNC_LISTENING=0
+            if grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:${'$'}VNC_PORT_HEX[[:space:]]+[0-9A-F]+:[0-9A-F]+[[:space:]]+0A[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                VNC_LISTENING=1
+            fi
+            echo "VNC_LISTENING=${'$'}VNC_LISTENING"
             echo "__MOUNTS_START__"
             cat /proc/mounts 2>/dev/null
             echo "__MOUNTS_END__"
@@ -728,6 +768,12 @@ CHLINUX_META_EOF
             0f
         }
 
+        val vncInstalled = map["VNC_BIN"] == "1"
+        val vncPort = distro.vncConfig.port
+        val vncRunning = map["VNC_LISTENING"] == "1" ||
+            listeningPorts.any { it.port == vncPort } ||
+            (map["VNC_LOCK"] == "1" && pids.isNotEmpty() && listeningPorts.any { it.port in 5900..5999 })
+
         val cachedBytes = sizeCacheBytes[root]
         DistroDetails(
             distro = distro,
@@ -746,6 +792,8 @@ CHLINUX_META_EOF
             dnsServers = dnsList,
             runningPids = pids,
             listeningPorts = listeningPorts,
+            vncRunning = vncRunning,
+            vncInstalled = vncInstalled,
             rootfsExists = exists
         )
     }
@@ -970,45 +1018,316 @@ EOF
         updated to (true to "Termux-X11 bridge configured (DISPLAY=:0, /tmp/.X11-unix)")
     }
 
+    suspend fun updateVncConfig(
+        distro: InstalledDistro,
+        config: VncConfig,
+        applyFilesNow: Boolean = true
+    ): InstalledDistro {
+        val updated = updateDistroRecord(distro.copy(vncConfig = config))
+        if (applyFilesNow) {
+            writeVncFiles(updated, config)
+        }
+        return updated
+    }
+
+    private fun buildXstartupScript(desktopEnv: String): String {
+        val launchCmd = when (desktopEnv.lowercase(Locale.US)) {
+            "lxqt" -> """
+                if command -v startlxqt >/dev/null 2>&1; then
+                    exec dbus-run-session startlxqt 2>/dev/null || exec dbus-launch --exit-with-session startlxqt || exec startlxqt
+                fi
+            """.trimIndent()
+            "openbox" -> """
+                if command -v openbox-session >/dev/null 2>&1; then
+                    exec dbus-run-session openbox-session 2>/dev/null || exec dbus-launch --exit-with-session openbox-session || exec openbox-session
+                fi
+            """.trimIndent()
+            else -> """
+                if command -v startxfce4 >/dev/null 2>&1; then
+                    exec dbus-run-session startxfce4 2>/dev/null || exec dbus-launch --exit-with-session startxfce4 || exec startxfce4
+                elif command -v xfce4-session >/dev/null 2>&1; then
+                    exec dbus-run-session xfce4-session 2>/dev/null || exec dbus-launch --exit-with-session xfce4-session || exec xfce4-session
+                fi
+            """.trimIndent()
+        }
+        return """
+            #!/bin/sh
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            export HOME="/root"
+            export USER="root"
+            export TMPDIR="/tmp"
+            unset SESSION_MANAGER
+            unset DBUS_SESSION_BUS_ADDRESS
+            export XDG_RUNTIME_DIR=/tmp/runtime-root
+            mkdir -p "${'$'}XDG_RUNTIME_DIR" && chmod 700 "${'$'}XDG_RUNTIME_DIR"
+            [ -r "${'$'}HOME/.Xresources" ] && xrdb "${'$'}HOME/.Xresources"
+            $launchCmd
+            if command -v startxfce4 >/dev/null 2>&1; then
+                exec dbus-run-session startxfce4 2>/dev/null || exec dbus-launch --exit-with-session startxfce4 || exec startxfce4
+            elif command -v startlxqt >/dev/null 2>&1; then
+                exec dbus-run-session startlxqt 2>/dev/null || exec dbus-launch --exit-with-session startlxqt || exec startlxqt
+            elif command -v openbox-session >/dev/null 2>&1; then
+                exec dbus-run-session openbox-session 2>/dev/null || exec dbus-launch --exit-with-session openbox-session || exec openbox-session
+            elif command -v fluxbox >/dev/null 2>&1; then
+                exec fluxbox
+            elif command -v xterm >/dev/null 2>&1; then
+                exec xterm
+            else
+                exec /bin/sh
+            fi
+        """.trimIndent() + "\n"
+    }
+
+    // Standard RFB/VNC DES-encrypted 8-byte password blob (fixed VNC key: 23,82,107,6,35,78,88,7)
+    private fun encryptVncPasswordBytes(password: String): ByteArray {
+        val fixedKey = byteArrayOf(23, 82, 107, 6, 35, 78, 88, 7)
+        val reversedKey = ByteArray(8) { idx ->
+            var v = fixedKey[idx].toInt() and 0xFF
+            var r = 0
+            for (b in 0 until 8) {
+                r = (r shl 1) or (v and 1)
+                v = v ushr 1
+            }
+            r.toByte()
+        }
+        val plain = ByteArray(8)
+        val raw = password.toByteArray(Charsets.ISO_8859_1)
+        System.arraycopy(raw, 0, plain, 0, minOf(raw.size, 8))
+        val cipher = Cipher.getInstance("DES/ECB/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(reversedKey, "DES"))
+        return cipher.doFinal(plain)
+    }
+
+    suspend fun writeVncFiles(distro: InstalledDistro, config: VncConfig) = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val vncDir = "$root/root/.vnc"
+        val xstartupPath = "$vncDir/xstartup"
+        val passwdPath = "$vncDir/passwd"
+        val xstartup = buildXstartupScript(config.desktopEnv)
+
+        val passwdCmd = if (config.password.isNotEmpty()) {
+            val enc = encryptVncPasswordBytes(config.password)
+            val hexEscaped = enc.joinToString("") { String.format(Locale.US, "\\x%02x", it.toInt() and 0xFF) }
+            "printf '$hexEscaped' > ${sq(passwdPath)} && chmod 600 ${sq(passwdPath)}"
+        } else {
+            ""
+        }
+
+        val cmd = """
+            mkdir -p ${sq(vncDir)}
+            cat <<'CHLINUX_XSTARTUP_EOF' > ${sq(xstartupPath)}
+$xstartup
+CHLINUX_XSTARTUP_EOF
+            chmod 755 ${sq(xstartupPath)}
+            $passwdCmd
+        """.trimIndent()
+        RootManager.execFast(cmd)
+    }
+
+    suspend fun prepareVncDesktopSetupScript(
+        distro: InstalledDistro,
+        desktopEnv: String,
+        password: String
+    ): Pair<InstalledDistro, String> = withContext(Dispatchers.IO) {
+        val newConfig = distro.vncConfig.copy(
+            desktopEnv = desktopEnv,
+            password = password
+        )
+        val updated = updateVncConfig(distro, newConfig, applyFilesNow = true)
+        val root = updated.rootfsPath.trimEnd('/')
+        val scriptPath = "$root/tmp/chlinux-vnc-setup.sh"
+
+        val (aptPkgs, apkPkgs, pacmanPkgs, xbpsPkgs) = when (desktopEnv.lowercase(Locale.US)) {
+            "lxqt" -> listOf(
+                "lxqt-core openbox dbus-x11 xterm fonts-dejavu-core tigervnc-standalone-server tigervnc-common",
+                "lxqt-session openbox dbus-x11 xterm font-dejavu tigervnc",
+                "lxqt openbox xorg-xauth xterm ttf-dejavu tigervnc",
+                "lxqt openbox dbus-x11 xterm dejavu-fonts-ttf tigervnc"
+            )
+            "openbox" -> listOf(
+                "openbox obconf tint2 dbus-x11 xterm pcmanfm fonts-dejavu-core tigervnc-standalone-server tigervnc-common",
+                "openbox tint2 dbus-x11 xterm pcmanfm font-dejavu tigervnc",
+                "openbox tint2 xorg-xauth xterm pcmanfm ttf-dejavu tigervnc",
+                "openbox tint2 dbus-x11 xterm pcmanfm dejavu-fonts-ttf tigervnc"
+            )
+            else -> listOf(
+                "xfce4 xfce4-terminal dbus-x11 fonts-dejavu-core tigervnc-standalone-server tigervnc-common",
+                "xfce4 xfce4-terminal dbus-x11 font-dejavu tigervnc",
+                "xfce4 xfce4-terminal xorg-xauth ttf-dejavu tigervnc",
+                "xfce4 xfce4-terminal dbus-x11 dejavu-fonts-ttf tigervnc"
+            )
+        }
+
+        val setupScript = """
+            #!/bin/sh
+            set -e
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            export DEBIAN_FRONTEND=noninteractive
+            echo "================================================"
+            echo "  ChLinux VNC + Desktop Setup (${desktopEnv.uppercase(Locale.US)})"
+            echo "================================================"
+            if command -v apt-get >/dev/null 2>&1; then
+                apt-get update
+                apt-get install -y --no-install-recommends $aptPkgs || apt-get install -y $aptPkgs
+            elif command -v apk >/dev/null 2>&1; then
+                apk update
+                apk add --no-cache $apkPkgs
+            elif command -v pacman >/dev/null 2>&1; then
+                pacman -Sy --noconfirm $pacmanPkgs
+            elif command -v xbps-install >/dev/null 2>&1; then
+                xbps-install -Syu $xbpsPkgs
+            else
+                echo "Unsupported package manager. Please install TigerVNC and a desktop manually."
+                exit 1
+            fi
+            chmod 755 /root/.vnc/xstartup 2>/dev/null || true
+            echo ""
+            echo "================================================"
+            echo "  Setup complete! Return to Distro Detail and"
+            echo "  tap 'Start & Open VNC' to launch your desktop."
+            echo "================================================"
+        """.trimIndent() + "\n"
+
+        val writeCmd = """
+            mkdir -p ${sq("$root/tmp")}
+            cat <<'CHLINUX_VNC_SETUP_EOF' > ${sq(scriptPath)}
+$setupScript
+CHLINUX_VNC_SETUP_EOF
+            chmod 755 ${sq(scriptPath)}
+        """.trimIndent()
+        RootManager.execFast(writeCmd)
+        updated to "/bin/sh /tmp/chlinux-vnc-setup.sh"
+    }
+
     suspend fun controlVncServer(
         distro: InstalledDistro,
-        start: Boolean
+        start: Boolean,
+        screenWidthPx: Int = 1280,
+        screenHeightPx: Int = 720
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val cfg = distro.vncConfig
+        val disp = cfg.displayNumber.coerceIn(1, 99)
+        val port = cfg.port
         val root = distro.rootfsPath.trimEnd('/')
         val chrootBin = RootManager.cachedChrootBinary
         val envExports = buildEnvExportLines(distro)
+
+        val geometry = if (cfg.resolution.equals("auto", ignoreCase = true)) {
+            val w = maxOf(screenWidthPx, screenHeightPx).coerceIn(800, 1920)
+            val h = minOf(screenWidthPx, screenHeightPx).coerceIn(480, 1080)
+            "${w}x${h}"
+        } else {
+            cfg.resolution.ifBlank { "1280x720" }
+        }
+
+        if (start) {
+            writeVncFiles(distro, cfg)
+            // Ensure current Android kernel hostname resolves inside chroot /etc/hosts
+            RootManager.execFast(
+                """
+                KH="$(cat /proc/sys/kernel/hostname 2>/dev/null | tr -d '\r\n')"
+                if [ -n "${'$'}KH" ] && [ -d ${sq("$root/etc")} ]; then
+                    grep -Fq "${'$'}KH" ${sq("$root/etc/hosts")} 2>/dev/null || echo "127.0.0.1 ${'$'}KH" >> ${sq("$root/etc/hosts")}
+                fi
+                """.trimIndent()
+            )
+        }
+
+        val portHex = String.format(Locale.US, "%04X", port)
+        val localhostArg = if (cfg.localhostOnly) "-localhost" else ""
+        val secArgs = if (cfg.password.isEmpty()) {
+            "-SecurityTypes None"
+        } else {
+            "-SecurityTypes VncAuth -rfbauth /root/.vnc/passwd"
+        }
+
         val inner = if (start) {
             """
             export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             export HOME="/root"
             export USER="root"
+            export TMPDIR="/tmp"
             export LANG="C.UTF-8"
             $envExports
-            if command -v vncserver >/dev/null 2>&1; then
-                vncserver :1 -localhost no -geometry 1280x720 2>&1 || vncserver :1 2>&1
-            elif command -v tigervncserver >/dev/null 2>&1; then
-                tigervncserver :1 -localhost no -geometry 1280x720 2>&1 || tigervncserver :1 2>&1
+            mkdir -p /tmp/.X11-unix /root/.vnc
+            chmod 1777 /tmp /tmp/.X11-unix 2>/dev/null || true
+
+            is_port_open() {
+                grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:$portHex[[:space:]]+[0-9A-F]+:[0-9A-F]+[[:space:]]+0A[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null
+            }
+
+            if is_port_open; then
+                echo "VNC :$disp is already running on port $port"
+                exit 0
+            fi
+
+            rm -f /tmp/.X$disp-lock /tmp/.X11-unix/X$disp 2>/dev/null || true
+
+            XVNC_BIN=""
+            for b in /usr/bin/Xtigervnc /usr/bin/Xvnc /usr/local/bin/Xtigervnc /usr/local/bin/Xvnc; do
+                if [ -x "${'$'}b" ]; then XVNC_BIN="${'$'}b"; break; fi
+            done
+            if [ -z "${'$'}XVNC_BIN" ]; then
+                XVNC_BIN="$(command -v Xtigervnc || command -v Xvnc || true)"
+            fi
+
+            if [ -n "${'$'}XVNC_BIN" ]; then
+                if command -v setsid >/dev/null 2>&1; then
+                    setsid "${'$'}XVNC_BIN" :$disp -geometry $geometry -depth ${cfg.depth} -rfbport $port $localhostArg $secArgs -AlwaysShared -ac >/root/.vnc/xvnc.log 2>&1 </dev/null &
+                else
+                    nohup "${'$'}XVNC_BIN" :$disp -geometry $geometry -depth ${cfg.depth} -rfbport $port $localhostArg $secArgs -AlwaysShared -ac >/root/.vnc/xvnc.log 2>&1 </dev/null &
+                fi
+            elif command -v tigervncserver >/dev/null 2>&1 || command -v vncserver >/dev/null 2>&1; then
+                VNC_BIN="$(command -v tigervncserver || command -v vncserver)"
+                "${'$'}VNC_BIN" :$disp -geometry $geometry -depth ${cfg.depth} $localhostArg $secArgs >/root/.vnc/xvnc.log 2>&1 </dev/null \
+                    || "${'$'}VNC_BIN" :$disp -geometry $geometry >/root/.vnc/xvnc.log 2>&1 </dev/null
             else
-                echo "No VNC server installed. Install tigervnc-standalone-server or tightvncserver first."
+                echo "No VNC server installed. Tap 'Setup Desktop' first."
                 exit 127
             fi
+
+            STARTED=0
+            for i in 1 2 3 4 5 6 7 8; do
+                if is_port_open; then
+                    STARTED=1
+                    break
+                fi
+                sleep 0.5
+            done
+
+            if [ "${'$'}STARTED" -ne 1 ]; then
+                echo "VNC server failed to bind port $port:"
+                tail -n 12 /root/.vnc/xvnc.log 2>/dev/null || true
+                exit 1
+            fi
+
+            if [ -n "${'$'}XVNC_BIN" ] && [ -x /root/.vnc/xstartup ]; then
+                if command -v setsid >/dev/null 2>&1; then
+                    DISPLAY=:$disp setsid /bin/sh /root/.vnc/xstartup >/root/.vnc/xstartup.log 2>&1 </dev/null &
+                else
+                    DISPLAY=:$disp nohup /bin/sh /root/.vnc/xstartup >/root/.vnc/xstartup.log 2>&1 </dev/null &
+                fi
+            fi
+            echo "VNC :$disp listening on port $port"
             """.trimIndent()
         } else {
             """
             export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
             export HOME="/root"
             export USER="root"
-            vncserver -kill :1 2>&1 || tigervncserver -kill :1 2>&1 || pkill -f 'Xvnc|Xtightvnc|Xtigervnc' 2>&1 || true
-            echo "VNC server :1 stopped"
+            pkill -f "[X]tigervnc.*:$disp|[X]vnc.*:$disp|[X]tightvnc.*:$disp" 2>/dev/null || true
+            tigervncserver -kill :$disp >/dev/null 2>&1 || vncserver -kill :$disp >/dev/null 2>&1 || true
+            rm -f /tmp/.X$disp-lock /tmp/.X11-unix/X$disp 2>/dev/null || true
+            echo "VNC server :$disp stopped"
             """.trimIndent()
         }
         val res = RootManager.exec(
             "$chrootBin ${sq(root)} /bin/sh -c ${sq(inner)}",
-            timeoutMs = 20_000L
+            timeoutMs = 25_000L
         )
-        val out = res.combinedOutput.take(260)
+        val out = res.combinedOutput.take(280)
         if (res.isSuccess) {
-            true to (if (start) "VNC :1 started (port 5901)\n$out".trim() else "VNC :1 stopped")
+            true to (if (start) "VNC :$disp running ($geometry, port $port)" else "VNC :$disp stopped")
         } else {
             false to out.ifBlank { "VNC command failed (exit ${res.exitCode})" }
         }

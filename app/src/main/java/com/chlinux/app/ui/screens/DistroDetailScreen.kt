@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -24,6 +25,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
 import androidx.compose.material.icons.rounded.Close
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FolderShared
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.rounded.PersonAdd
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
@@ -91,6 +95,7 @@ import com.chlinux.app.distro.DistroDetails
 import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.distro.MountPartition
 import com.chlinux.app.distro.MountStatusItem
+import com.chlinux.app.distro.VncConfig
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.ui.components.ProcessingOverlay
 import kotlinx.coroutines.launch
@@ -101,6 +106,8 @@ fun DistroDetailScreen(
     distro: InstalledDistro,
     onBack: () -> Unit,
     onOpenChroot: (InstalledDistro) -> Unit,
+    onOpenVncViewer: (InstalledDistro) -> Unit,
+    onRunCommandInTerminal: (InstalledDistro, String) -> Unit,
     onDistroUpdated: (InstalledDistro) -> Unit,
     onDistroDeleted: () -> Unit
 ) {
@@ -150,6 +157,17 @@ fun DistroDetailScreen(
     var showAddEnvDialog by remember { mutableStateOf(false) }
     var envKeyInput by remember { mutableStateOf("") }
     var envValueInput by remember { mutableStateOf("") }
+
+    var showVncSetupDialog by remember { mutableStateOf(false) }
+    var vncSetupDesktop by remember { mutableStateOf(distro.vncConfig.desktopEnv) }
+    var vncSetupPassword by remember { mutableStateOf(distro.vncConfig.password) }
+
+    var showVncConfigDialog by remember { mutableStateOf(false) }
+    var vncDisplayInput by remember { mutableStateOf(distro.vncConfig.displayNumber.toString()) }
+    var vncResolutionInput by remember { mutableStateOf(distro.vncConfig.resolution) }
+    var vncDesktopInput by remember { mutableStateOf(distro.vncConfig.desktopEnv) }
+    var vncPasswordInput by remember { mutableStateOf(distro.vncConfig.password) }
+    var vncLocalhostOnly by remember { mutableStateOf(distro.vncConfig.localhostOnly) }
 
     suspend fun reloadFast(refreshSizeAsync: Boolean = false) {
         isRefreshing = true
@@ -1010,94 +1028,217 @@ fun DistroDetailScreen(
                     }
                 }
 
-                // Linux GUI Helper Card (Termux-X11 & VNC)
+                // Linux GUI & VNC Desktop Card (Built-in Viewer, Setup Wizard, External VNC, Termux-X11)
                 ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                    val vncCfg = currentDistro.vncConfig
+                    val isVncRunning = details?.vncRunning == true
+                    val isVncInstalled = details?.vncInstalled == true
+                    val dm = context.resources.displayMetrics
+                    val localIpVnc = details?.localIpAddress ?: "127.0.0.1"
+
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.DesktopWindows,
-                                contentDescription = null,
-                                tint = cs.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Linux GUI (X11 / VNC)",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DesktopWindows,
+                                    contentDescription = null,
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Linux Desktop (VNC / X11)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (isVncRunning) cs.primaryContainer else cs.surfaceVariant
+                            ) {
+                                Text(
+                                    text = if (isVncRunning) "VNC :${vncCfg.displayNumber} LIVE" else "STOPPED",
+                                    color = if (isVncRunning) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
                         }
 
+                        val resSummary = if (vncCfg.resolution.equals("auto", ignoreCase = true)) "Auto" else vncCfg.resolution
+                        val netSummary = if (vncCfg.localhostOnly) "Localhost" else "LAN (${localIpVnc}:${vncCfg.port})"
                         Text(
-                            text = "Configure Termux-X11 socket sharing (/tmp/.X11-unix + DISPLAY=:0) or control a TigerVNC/TightVNC display (:1 on port 5901).",
+                            text = "${vncCfg.desktopEnv.uppercase()} • $resSummary • Port ${vncCfg.port} • $netSummary",
                             style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
                             color = cs.onSurfaceVariant
                         )
 
-                        FilledTonalButton(
+                        // Primary CTA: Start & Open Built-in VNC Viewer (or Open Viewer directly if already running)
+                        Button(
                             onClick = {
-                                scope.launch {
-                                    isBusy = true
-                                    busyMessage = "Configuring Termux-X11 bridge..."
-                                    val (updated, res) = ChrootManager.enableTermuxX11Bridge(currentDistro)
-                                    currentDistro = updated
-                                    onDistroUpdated(updated)
-                                    statusBanner = res
-                                    reloadFast(refreshSizeAsync = false)
-                                    isBusy = false
-                                    busyMessage = ""
+                                if (isVncRunning) {
+                                    onOpenVncViewer(currentDistro)
+                                } else {
+                                    scope.launch {
+                                        isBusy = true
+                                        busyMessage = "Starting VNC :${vncCfg.displayNumber}..."
+                                        val statuses = ChrootManager.getMountStatuses(currentDistro)
+                                        if (statuses.any { !it.isMounted }) {
+                                            busyMessage = "Mounting partitions..."
+                                            val (okM, msgM) = ChrootManager.mountAll(currentDistro)
+                                            if (!okM) {
+                                                statusBanner = false to msgM
+                                                isBusy = false
+                                                busyMessage = ""
+                                                return@launch
+                                            }
+                                        }
+                                        busyMessage = "Starting VNC server :${vncCfg.displayNumber}..."
+                                        val (ok, msg) = ChrootManager.controlVncServer(
+                                            distro = currentDistro,
+                                            start = true,
+                                            screenWidthPx = dm.widthPixels,
+                                            screenHeightPx = dm.heightPixels
+                                        )
+                                        statusBanner = ok to msg
+                                        reloadFast(refreshSizeAsync = false)
+                                        isBusy = false
+                                        busyMessage = ""
+                                        if (ok) {
+                                            onOpenVncViewer(currentDistro)
+                                        }
+                                    }
                                 }
                             },
-                            enabled = !isBusy,
+                            enabled = !isBusy && (details?.rootfsExists != false),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Rounded.DesktopWindows, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Enable Termux-X11 Bridge")
+                            Text(
+                                text = if (isVncRunning) "Open Built-in VNC Viewer" else "Start & Open VNC Desktop",
+                                fontWeight = FontWeight.SemiBold
+                            )
                         }
 
+                        // Row 2: Stop VNC (if running) + External VNC App (vnc://)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isVncRunning) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = "Stopping VNC :${vncCfg.displayNumber}..."
+                                            statusBanner = ChrootManager.controlVncServer(currentDistro, start = false)
+                                            reloadFast(refreshSizeAsync = false)
+                                            isBusy = false
+                                            busyMessage = ""
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Stop VNC")
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        vncSetupDesktop = vncCfg.desktopEnv
+                                        vncSetupPassword = vncCfg.password
+                                        showVncSetupDialog = true
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (isVncInstalled) "Reinstall GUI" else "Setup Desktop")
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    vncDisplayInput = vncCfg.displayNumber.toString()
+                                    vncResolutionInput = vncCfg.resolution
+                                    vncDesktopInput = vncCfg.desktopEnv
+                                    vncPasswordInput = vncCfg.password
+                                    vncLocalhostOnly = vncCfg.localhostOnly
+                                    showVncConfigDialog = true
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("VNC Settings")
+                            }
+                        }
+
+                        // Row 3: External VNC Client (vnc://) + Termux-X11 Bridge
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
                                 onClick = {
-                                    scope.launch {
-                                        isBusy = true
-                                        busyMessage = "Starting VNC server :1..."
-                                        statusBanner = ChrootManager.controlVncServer(currentDistro, start = true)
-                                        reloadFast(refreshSizeAsync = false)
-                                        isBusy = false
-                                        busyMessage = ""
+                                    val targetHost = if (vncCfg.localhostOnly || localIpVnc == "Offline" || localIpVnc == "Checking...") {
+                                        "127.0.0.1"
+                                    } else {
+                                        localIpVnc
+                                    }
+                                    val uri = Uri.parse("vnc://$targetHost:${vncCfg.port}")
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                                    } catch (_: Throwable) {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("ChLinux VNC", "$targetHost:${vncCfg.port}"))
+                                        Toast.makeText(
+                                            context,
+                                            "No external VNC app installed. Copied $targetHost:${vncCfg.port}",
+                                            Toast.LENGTH_LONG
+                                        ).show()
                                     }
                                 },
-                                enabled = !isBusy && (details?.isFullyMounted == true),
+                                enabled = !isBusy,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Start VNC :1")
+                                Text("External App", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
+
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
                                         isBusy = true
-                                        busyMessage = "Stopping VNC server :1..."
-                                        statusBanner = ChrootManager.controlVncServer(currentDistro, start = false)
+                                        busyMessage = "Configuring Termux-X11 bridge..."
+                                        val (updated, res) = ChrootManager.enableTermuxX11Bridge(currentDistro)
+                                        currentDistro = updated
+                                        onDistroUpdated(updated)
+                                        statusBanner = res
                                         reloadFast(refreshSizeAsync = false)
                                         isBusy = false
                                         busyMessage = ""
                                     }
                                 },
-                                enabled = !isBusy && (details?.isFullyMounted == true),
+                                enabled = !isBusy,
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Stop VNC")
+                                Text("Termux-X11", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -1848,6 +1989,228 @@ fun DistroDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddEnvDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // One-Tap Desktop & VNC Setup Wizard Dialog
+    if (showVncSetupDialog) {
+        AlertDialog(
+            onDismissRequest = { showVncSetupDialog = false },
+            title = { Text("Setup Desktop & VNC") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Installs TigerVNC + a lightweight Linux desktop inside ${currentDistro.name} and configures ~/.vnc/xstartup automatically.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Desktop Environment",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("xfce4" to "XFCE4", "lxqt" to "LXQt", "openbox" to "Openbox").forEach { (key, label) ->
+                            FilterChip(
+                                selected = vncSetupDesktop == key,
+                                onClick = { vncSetupDesktop = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = vncSetupPassword,
+                        onValueChange = { vncSetupPassword = it.take(8) },
+                        label = { Text("VNC Password (optional, max 8 chars)") },
+                        placeholder = { Text("Leave empty for passwordless localhost") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Text(
+                        text = "Installation will run live inside a ChLinux terminal tab so you can monitor download progress.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val chosenDe = vncSetupDesktop
+                        val chosenPass = vncSetupPassword
+                        showVncSetupDialog = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Preparing VNC desktop installer..."
+                            val statuses = ChrootManager.getMountStatuses(currentDistro)
+                            if (statuses.any { !it.isMounted }) {
+                                busyMessage = "Mounting partitions..."
+                                val (okM, msgM) = ChrootManager.mountAll(currentDistro)
+                                if (!okM) {
+                                    statusBanner = false to msgM
+                                    isBusy = false
+                                    busyMessage = ""
+                                    return@launch
+                                }
+                            }
+                            val (updated, cmd) = ChrootManager.prepareVncDesktopSetupScript(
+                                distro = currentDistro,
+                                desktopEnv = chosenDe,
+                                password = chosenPass
+                            )
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            isBusy = false
+                            busyMessage = ""
+                            onRunCommandInTerminal(updated, cmd)
+                        }
+                    }
+                ) {
+                    Text("Install in Terminal")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVncSetupDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // VNC Server Settings Dialog
+    if (showVncConfigDialog) {
+        AlertDialog(
+            onDismissRequest = { showVncConfigDialog = false },
+            title = { Text("VNC Server Settings") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Resolution",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "1280x720" to "720p",
+                            "1600x900" to "900p",
+                            "1920x1080" to "1080p",
+                            "auto" to "Auto Screen"
+                        ).forEach { (resVal, label) ->
+                            FilterChip(
+                                selected = vncResolutionInput.equals(resVal, ignoreCase = true),
+                                onClick = { vncResolutionInput = resVal },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = "Desktop Session (xstartup)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = cs.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("xfce4" to "XFCE4", "lxqt" to "LXQt", "openbox" to "Openbox").forEach { (key, label) ->
+                            FilterChip(
+                                selected = vncDesktopInput == key,
+                                onClick = { vncDesktopInput = key },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = vncDisplayInput,
+                        onValueChange = { vncDisplayInput = it.filter { ch -> ch.isDigit() }.take(2) },
+                        label = { Text("Display Number (1 = port 5901)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = vncPasswordInput,
+                        onValueChange = { vncPasswordInput = it.take(8) },
+                        label = { Text("VNC Password (blank = none on localhost)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Localhost Only (127.0.0.1)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Disable to allow remote VNC access over Wi-Fi LAN",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = vncLocalhostOnly,
+                            onCheckedChange = { vncLocalhostOnly = it }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val disp = (vncDisplayInput.toIntOrNull() ?: 1).coerceIn(1, 99)
+                        val newCfg = VncConfig(
+                            displayNumber = disp,
+                            resolution = vncResolutionInput.trim().ifBlank { "1280x720" },
+                            depth = 24,
+                            localhostOnly = vncLocalhostOnly,
+                            desktopEnv = vncDesktopInput,
+                            password = vncPasswordInput
+                        )
+                        showVncConfigDialog = false
+                        scope.launch {
+                            isBusy = true
+                            busyMessage = "Saving VNC settings & xstartup..."
+                            val updated = ChrootManager.updateVncConfig(currentDistro, newCfg, applyFilesNow = true)
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            statusBanner = true to "VNC settings saved (:${newCfg.displayNumber}, ${newCfg.resolution})"
+                            reloadFast(refreshSizeAsync = false)
+                            isBusy = false
+                            busyMessage = ""
+                        }
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVncConfigDialog = false }) {
                     Text("Cancel")
                 }
             }

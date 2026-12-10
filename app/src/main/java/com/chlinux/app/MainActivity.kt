@@ -57,6 +57,7 @@ import com.chlinux.app.ui.screens.HomeScreen
 import com.chlinux.app.ui.screens.RootGateScreen
 import com.chlinux.app.ui.screens.SetupScreen
 import com.chlinux.app.ui.screens.TerminalScreen
+import com.chlinux.app.ui.screens.VncViewerScreen
 import com.chlinux.app.ui.theme.ChLinuxTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -81,6 +82,7 @@ private sealed class AppRoute {
     data object Home : AppRoute()
     data class DistroDetail(val distro: InstalledDistro) : AppRoute()
     data class Terminal(val distro: InstalledDistro, val sessionId: String? = null) : AppRoute()
+    data class VncViewer(val distro: InstalledDistro) : AppRoute()
 }
 
 class MainActivity : ComponentActivity() {
@@ -352,6 +354,9 @@ private fun ChLinuxApp(
                     route = AppRoute.DistroDetail(current.distro)
                 }
             }
+            is AppRoute.VncViewer -> {
+                route = AppRoute.DistroDetail(current.distro)
+            }
             is AppRoute.DistroDetail -> {
                 route = AppRoute.Home
                 scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
@@ -498,6 +503,18 @@ private fun ChLinuxApp(
                         }
                         route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
                     },
+                    onOpenVncViewer = { targetDistro ->
+                        route = AppRoute.VncViewer(targetDistro)
+                    },
+                    onRunCommandInTerminal = { targetDistro, cmd ->
+                        val session = ChrootSessionManager.createNewSession(targetDistro)
+                        session.start()
+                        route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
+                        scope.launch {
+                            delay(700L)
+                            session.writeText("$cmd\r")
+                        }
+                    },
                     onDistroUpdated = { updated ->
                         route = AppRoute.DistroDetail(updated)
                     },
@@ -521,6 +538,15 @@ private fun ChLinuxApp(
                         } else {
                             route = AppRoute.DistroDetail(current.distro)
                         }
+                    }
+                )
+            }
+
+            is AppRoute.VncViewer -> {
+                VncViewerScreen(
+                    distro = current.distro,
+                    onBack = {
+                        route = AppRoute.DistroDetail(current.distro)
                     }
                 )
             }

@@ -39,6 +39,17 @@ data class ListeningPort(
     val processName: String
 )
 
+data class VncConfig(
+    val displayNumber: Int = 1,
+    val resolution: String = "1280x720", // or "auto"
+    val depth: Int = 24,
+    val localhostOnly: Boolean = true,
+    val desktopEnv: String = "xfce4",
+    val password: String = ""
+) {
+    val port: Int get() = 5900 + displayNumber.coerceIn(1, 99)
+}
+
 data class CustomMountStatusItem(
     val mount: CustomMount,
     val fullTargetPath: String,
@@ -64,6 +75,7 @@ data class InstalledDistro(
     val startupScript: String = "",
     val autoRunStartupOnMount: Boolean = false,
     val autoMountOnBoot: Boolean = false,
+    val vncConfig: VncConfig = VncConfig(),
     val isHostShell: Boolean = false
 ) {
     companion object {
@@ -200,6 +212,8 @@ data class DistroDetails(
     val dnsServers: List<String>,
     val runningPids: List<Int>,
     val listeningPorts: List<ListeningPort> = emptyList(),
+    val vncRunning: Boolean = false,
+    val vncInstalled: Boolean = false,
     val rootfsExists: Boolean
 ) {
     val mountedCount: Int get() = mounts.count { it.isMounted }
