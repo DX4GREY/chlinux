@@ -190,7 +190,9 @@ data class DistroOverviewItem(
     val mountedCount: Int,
     val totalMounts: Int = MountPartition.mountOrder.size,
     val sizeFormatted: String = "—",
-    val activeSession: Boolean = false
+    val activeSession: Boolean = false,
+    val vncRunning: Boolean = false,
+    val vncInstalled: Boolean = false
 ) {
     val isFullyMounted: Boolean get() = mountedCount == totalMounts
 }

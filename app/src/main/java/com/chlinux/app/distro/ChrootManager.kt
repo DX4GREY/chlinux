@@ -208,6 +208,20 @@ CHLINUX_META_EOF
         return "$slug-$n"
     }
 
+    private fun parseListeningTcpPortsFromProc(raw: String): Set<Int> {
+        val ports = mutableSetOf<Int>()
+        raw.lineSequence().forEach { line ->
+            val parts = line.trim().split(Regex("\\s+"))
+            // Format: sl local_address rem_address st ...
+            if (parts.size >= 4 && parts[3].equals("0A", ignoreCase = true)) {
+                val portHex = parts[1].substringAfter(':', "")
+                val port = portHex.toIntOrNull(16)
+                if (port != null && port > 0) ports.add(port)
+            }
+        }
+        return ports
+    }
+
     suspend fun loadDistroOverviewsFast(
         activeSessionDistroIds: Set<String>
     ): List<DistroOverviewItem> = withContext(Dispatchers.IO) {
@@ -219,25 +233,75 @@ CHLINUX_META_EOF
             echo "__MOUNTS_START__"
             cat /proc/mounts 2>/dev/null
             echo "__MOUNTS_END__"
+            echo "__TCP_START__"
+            cat /proc/net/tcp /proc/net/tcp6 2>/dev/null
+            echo "__TCP_END__"
+            echo "__VNC_START__"
+            for d in ${sq(BASE_DIR)}/*; do
+                [ -d "${'$'}d" ] || continue
+                for vb in /usr/bin/Xtigervnc /usr/bin/Xvnc /usr/bin/vncserver /usr/bin/tigervncserver /usr/local/bin/vncserver; do
+                    if [ -x "${'$'}d${'$'}vb" ]; then
+                        echo "BIN:${'$'}d"
+                        break
+                    fi
+                done
+                for lf in "${'$'}d"/tmp/.X*-lock; do
+                    if [ -f "${'$'}lf" ]; then
+                        echo "LOCK:${'$'}d:${'$'}(basename "${'$'}lf")"
+                    fi
+                done
+            done
+            echo "__VNC_END__"
         """.trimIndent()
 
         val res = RootManager.execFast(script)
         val metaJson = extractSection(res.stdout, "__META_START__", "__META_END__")
         val mountsRaw = extractSection(res.stdout, "__MOUNTS_START__", "__MOUNTS_END__")
+        val tcpRaw = extractSection(res.stdout, "__TCP_START__", "__TCP_END__")
+        val vncRaw = extractSection(res.stdout, "__VNC_START__", "__VNC_END__")
 
         val distros = parseDistrosJson(metaJson)
         if (distros.isEmpty()) return@withContext emptyList()
         val mountedMap = parseProcMounts(mountsRaw)
+        val listeningPorts = parseListeningTcpPortsFromProc(tcpRaw)
+
+        val vncInstalledPaths = mutableSetOf<String>()
+        val vncLocksByPath = mutableMapOf<String, MutableSet<String>>()
+        vncRaw.lineSequence().forEach { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed.startsWith("BIN:") -> {
+                    vncInstalledPaths.add(trimmed.removePrefix("BIN:").trimEnd('/'))
+                }
+                trimmed.startsWith("LOCK:") -> {
+                    val rest = trimmed.removePrefix("LOCK:")
+                    val idx = rest.lastIndexOf(':')
+                    if (idx > 0) {
+                        val path = rest.substring(0, idx).trimEnd('/')
+                        val lockName = rest.substring(idx + 1)
+                        vncLocksByPath.getOrPut(path) { mutableSetOf() }.add(lockName)
+                    }
+                }
+            }
+        }
 
         distros.map { distro ->
             val statuses = buildMountStatuses(distro, mountedMap)
             val cachedSize = sizeCacheBytes[distro.rootfsPath]
+            val cleanRoot = distro.rootfsPath.trimEnd('/')
+            val expectedLock = ".X${distro.vncConfig.displayNumber}-lock"
+            val portOpen = distro.vncConfig.port in listeningPorts
+            val hasLock = vncLocksByPath[cleanRoot]?.contains(expectedLock) == true
+            val vncRunning = portOpen && (hasLock || distros.size == 1)
+
             DistroOverviewItem(
                 distro = distro,
                 mountedCount = statuses.count { it.isMounted },
                 totalMounts = MountPartition.mountOrder.size,
                 sizeFormatted = if (cachedSize != null) formatBytes(cachedSize) else "...",
-                activeSession = distro.id in activeSessionDistroIds
+                activeSession = distro.id in activeSessionDistroIds,
+                vncRunning = vncRunning,
+                vncInstalled = cleanRoot in vncInstalledPaths
             )
         }
     }

@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -57,6 +60,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -87,6 +92,7 @@ import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroOverviewItem
 import com.chlinux.app.distro.HostSystemStats
 import com.chlinux.app.distro.InstalledDistro
+import com.chlinux.app.distro.VncConfig
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.terminal.PtySession
@@ -102,6 +108,8 @@ fun HomeScreen(
     rootStatus: RootStatus,
     distros: List<DistroOverviewItem>,
     isLoading: Boolean,
+    selectedTab: Int,
+    onSelectTab: (Int) -> Unit,
     onRefresh: () -> Unit,
     onAddDistro: () -> Unit,
     onSelectDistro: (InstalledDistro) -> Unit,
@@ -110,7 +118,14 @@ fun HomeScreen(
     onUnmountAllDistros: () -> Unit,
     onOpenHostShell: () -> Unit,
     onResumeSession: (PtySession) -> Unit,
-    onCloseAllSessions: () -> Unit
+    onCloseAllSessions: () -> Unit,
+    onOpenVncViewer: (InstalledDistro) -> Unit,
+    onOpenCustomVnc: (host: String, port: Int, password: String) -> Unit,
+    onStartAndOpenVnc: (InstalledDistro) -> Unit,
+    onStopVnc: (InstalledDistro) -> Unit,
+    onSetupVncDesktop: (InstalledDistro, desktopEnv: String, password: String) -> Unit,
+    onSaveVncConfig: (InstalledDistro, VncConfig) -> Unit,
+    onEnableTermuxX11: (InstalledDistro) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
     val context = LocalContext.current
@@ -147,6 +162,7 @@ fun HomeScreen(
     }
 
     val anyMounted = distros.any { it.mountedCount > 0 }
+    val activeVncCount = distros.count { it.vncRunning }
     val sessionCountByDistro = remember(activeSessions) {
         activeSessions.groupingBy { it.distro.id }.eachCount()
     }
@@ -210,11 +226,45 @@ fun HomeScreen(
             )
         },
         floatingActionButton = {
-            if (distros.isNotEmpty()) {
+            if (selectedTab == 0 && distros.isNotEmpty()) {
                 ExtendedFloatingActionButton(
                     onClick = onAddDistro,
                     icon = { Icon(Icons.Rounded.Add, contentDescription = null) },
                     text = { Text("Add Distro") }
+                )
+            }
+        },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { onSelectTab(0) },
+                    icon = {
+                        Icon(
+                            imageVector = Icons.Rounded.Dns,
+                            contentDescription = "Distros"
+                        )
+                    },
+                    label = { Text("Distros") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { onSelectTab(1) },
+                    icon = {
+                        BadgedBox(
+                            badge = {
+                                if (activeVncCount > 0) {
+                                    Badge { Text("$activeVncCount") }
+                                }
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DesktopWindows,
+                                contentDescription = "VNC"
+                            )
+                        }
+                    },
+                    label = { Text("VNC") }
                 )
             }
         }
@@ -226,6 +276,19 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            if (selectedTab == 1) {
+                VncTabContent(
+                    distros = distros,
+                    localIp = hostStats?.localIp ?: "Offline",
+                    onOpenVncViewer = onOpenVncViewer,
+                    onOpenCustomVnc = onOpenCustomVnc,
+                    onStartAndOpenVnc = onStartAndOpenVnc,
+                    onStopVnc = onStopVnc,
+                    onSetupVncDesktop = onSetupVncDesktop,
+                    onSaveVncConfig = onSaveVncConfig,
+                    onEnableTermuxX11 = onEnableTermuxX11
+                )
+            } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
@@ -436,6 +499,7 @@ fun HomeScreen(
                         )
                     }
                 }
+            }
             }
         }
     }

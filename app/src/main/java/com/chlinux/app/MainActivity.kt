@@ -31,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -82,7 +83,12 @@ private sealed class AppRoute {
     data object Home : AppRoute()
     data class DistroDetail(val distro: InstalledDistro) : AppRoute()
     data class Terminal(val distro: InstalledDistro, val sessionId: String? = null) : AppRoute()
-    data class VncViewer(val distro: InstalledDistro) : AppRoute()
+    data class VncViewer(
+        val distro: InstalledDistro,
+        val host: String = "127.0.0.1",
+        val port: Int = distro.vncConfig.port,
+        val password: String = distro.vncConfig.password
+    ) : AppRoute()
 }
 
 class MainActivity : ComponentActivity() {
@@ -191,6 +197,7 @@ private fun ChLinuxApp(
     val scope = rememberCoroutineScope()
 
     var route by remember { mutableStateOf<AppRoute>(AppRoute.Splash) }
+    var homeSelectedTab by remember { mutableIntStateOf(0) }
     var splashStatus by remember { mutableStateOf("Checking root access...") }
     var shortcutBusyMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingRoot by remember { mutableStateOf(false) }
@@ -355,7 +362,9 @@ private fun ChLinuxApp(
                 }
             }
             is AppRoute.VncViewer -> {
-                route = AppRoute.DistroDetail(current.distro)
+                homeSelectedTab = 1
+                route = AppRoute.Home
+                scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
             }
             is AppRoute.DistroDetail -> {
                 route = AppRoute.Home
@@ -405,6 +414,13 @@ private fun ChLinuxApp(
                     rootStatus = rootStatus ?: RootStatus(granted = true, suBinary = "su"),
                     distros = distroOverviews,
                     isLoading = isLoadingHome,
+                    selectedTab = homeSelectedTab,
+                    onSelectTab = { tab ->
+                        homeSelectedTab = tab
+                        if (tab == 1) {
+                            scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+                        }
+                    },
                     onRefresh = {
                         scope.launch { refreshHomeDistros(forceSizeRefresh = true) }
                     },
@@ -485,6 +501,111 @@ private fun ChLinuxApp(
                         ChrootSessionManager.closeAllSessions()
                         Toast.makeText(context, "Closed all terminal sessions", Toast.LENGTH_SHORT).show()
                         scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+                    },
+                    onOpenVncViewer = { targetDistro ->
+                        route = AppRoute.VncViewer(targetDistro)
+                    },
+                    onOpenCustomVnc = { host, port, password ->
+                        val customDistro = InstalledDistro(
+                            id = "custom_vnc",
+                            name = "$host:$port",
+                            distroType = "custom",
+                            version = "VNC",
+                            rootfsPath = "/",
+                            badgeText = "VNC"
+                        )
+                        route = AppRoute.VncViewer(
+                            distro = customDistro,
+                            host = host,
+                            port = port,
+                            password = password
+                        )
+                    },
+                    onStartAndOpenVnc = { targetDistro ->
+                        scope.launch {
+                            val dm = context.resources.displayMetrics
+                            val statuses = ChrootManager.getMountStatuses(targetDistro)
+                            if (statuses.any { !it.isMounted }) {
+                                shortcutBusyMessage = "Mounting ${targetDistro.name}..."
+                                val (okM, msgM) = ChrootManager.mountAll(targetDistro)
+                                if (!okM) {
+                                    shortcutBusyMessage = null
+                                    Toast.makeText(context, msgM, Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                            }
+                            shortcutBusyMessage = "Starting VNC :${targetDistro.vncConfig.displayNumber}..."
+                            val (ok, msg) = ChrootManager.controlVncServer(
+                                distro = targetDistro,
+                                start = true,
+                                screenWidthPx = dm.widthPixels,
+                                screenHeightPx = dm.heightPixels
+                            )
+                            shortcutBusyMessage = null
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            refreshHomeDistros(forceSizeRefresh = false)
+                            if (ok) {
+                                route = AppRoute.VncViewer(targetDistro)
+                            }
+                        }
+                    },
+                    onStopVnc = { targetDistro ->
+                        scope.launch {
+                            shortcutBusyMessage = "Stopping VNC :${targetDistro.vncConfig.displayNumber}..."
+                            val (_, msg) = ChrootManager.controlVncServer(targetDistro, start = false)
+                            shortcutBusyMessage = null
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            refreshHomeDistros(forceSizeRefresh = false)
+                        }
+                    },
+                    onSetupVncDesktop = { targetDistro, desktopEnv, password ->
+                        scope.launch {
+                            val statuses = ChrootManager.getMountStatuses(targetDistro)
+                            if (statuses.any { !it.isMounted }) {
+                                shortcutBusyMessage = "Mounting ${targetDistro.name}..."
+                                val (okM, msgM) = ChrootManager.mountAll(targetDistro)
+                                if (!okM) {
+                                    shortcutBusyMessage = null
+                                    Toast.makeText(context, msgM, Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                            }
+                            shortcutBusyMessage = "Preparing VNC desktop installer..."
+                            val (updated, cmd) = ChrootManager.prepareVncDesktopSetupScript(
+                                distro = targetDistro,
+                                desktopEnv = desktopEnv,
+                                password = password
+                            )
+                            shortcutBusyMessage = null
+                            refreshHomeDistros(forceSizeRefresh = false)
+                            val session = ChrootSessionManager.createNewSession(updated)
+                            session.start()
+                            route = AppRoute.Terminal(updated, sessionId = session.sessionId)
+                            delay(700L)
+                            session.writeText("$cmd\r")
+                        }
+                    },
+                    onSaveVncConfig = { targetDistro, newCfg ->
+                        scope.launch {
+                            shortcutBusyMessage = "Saving VNC settings..."
+                            ChrootManager.updateVncConfig(targetDistro, newCfg, applyFilesNow = true)
+                            shortcutBusyMessage = null
+                            Toast.makeText(
+                                context,
+                                "Saved VNC settings (:${newCfg.displayNumber}, ${newCfg.resolution})",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            refreshHomeDistros(forceSizeRefresh = false)
+                        }
+                    },
+                    onEnableTermuxX11 = { targetDistro ->
+                        scope.launch {
+                            shortcutBusyMessage = "Configuring Termux-X11 bridge..."
+                            val (_, res) = ChrootManager.enableTermuxX11Bridge(targetDistro)
+                            shortcutBusyMessage = null
+                            Toast.makeText(context, res.second, Toast.LENGTH_LONG).show()
+                            refreshHomeDistros(forceSizeRefresh = false)
+                        }
                     }
                 )
             }
@@ -502,18 +623,6 @@ private fun ChLinuxApp(
                             session.start()
                         }
                         route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
-                    },
-                    onOpenVncViewer = { targetDistro ->
-                        route = AppRoute.VncViewer(targetDistro)
-                    },
-                    onRunCommandInTerminal = { targetDistro, cmd ->
-                        val session = ChrootSessionManager.createNewSession(targetDistro)
-                        session.start()
-                        route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
-                        scope.launch {
-                            delay(700L)
-                            session.writeText("$cmd\r")
-                        }
                     },
                     onDistroUpdated = { updated ->
                         route = AppRoute.DistroDetail(updated)
@@ -545,8 +654,13 @@ private fun ChLinuxApp(
             is AppRoute.VncViewer -> {
                 VncViewerScreen(
                     distro = current.distro,
+                    host = current.host,
+                    port = current.port,
+                    password = current.password,
                     onBack = {
-                        route = AppRoute.DistroDetail(current.distro)
+                        homeSelectedTab = 1
+                        route = AppRoute.Home
+                        scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
                     }
                 )
             }

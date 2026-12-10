@@ -35,10 +35,12 @@ Created by **Dx4Grey**.
   - **Custom Bind Mounts (with Read-Only `ro` option):** Add and toggle extra host-to-chroot bind mounts (e.g., USB OTG or `/data/local/tmp`), optionally mounted read-only.
   - **Rename, Clone & Backup Distro (`.tar.zst`):** Edit distro name & badge anytime, clone an existing rootfs safely, or export compressed `.tar.zst` backups to `/sdcard/Download/`.
   - **Custom Environment Variables:** Configure per-distro variables (e.g., `TZ`, `DISPLAY`, `PULSE_SERVER`, `HTTP_PROXY`) exported automatically on chroot login and startup scripts.
-  - **Linux Desktop (Built-in Native VNC Viewer & Termux-X11):**
+  - **Dedicated Home VNC Tab & Active VNC Sessions:**
+    - Separate **Distros** & **VNC** bottom navigation tabs on Home with a live badge counter for running VNC servers.
+    - **Active VNC Sessions List:** View all running VNC desktops (`LIVE :1`, resolution, port, address) with 1-tap **Open Desktop**, **Stop**, external `vnc://` launch, and **+ Custom VNC** connection to any remote host.
     - **Built-in Fullscreen RFB 3.8 VNC Viewer** (`ZRLE`, `Zlib`, `CopyRect`, `Raw`, `DesktopSize`, VNC DES Auth, bidirectional clipboard) with true immersive edge-to-edge fullscreen, **draggable floating control bubble**, **Trackpad & Direct Touch** modes, pinch-to-zoom, 2-finger scroll/right-click, Landscape/Portrait toggle, and floating Desktop Extra Keys (`ESC`, `TAB`, `CTRL`, `ALT`, `WIN`, `F1–F11`).
     - **One-Tap Desktop & VNC Setup Wizard:** Installs TigerVNC + **XFCE4**, **LXQt**, or **Openbox** live in a terminal tab and configures `~/.vnc/xstartup` & `~/.vnc/passwd` automatically.
-    - **VNC Server Manager & External App Launcher:** Configure resolution (`720p`, `900p`, `1080p`, `Auto Screen`), display number, password, and Localhost vs LAN access, plus one-tap `vnc://` launch for external viewers and **Termux-X11** bridge setup.
+    - **Per-Distro VNC Settings & Termux-X11 Bridge:** Configure resolution (`720p`, `900p`, `1080p`, `Auto Screen`), display number, password, and Localhost vs LAN access, plus **Termux-X11** bridge setup.
   - **Listening TCP Ports Viewer:** Live chroot listening TCP ports with tap-to-copy `IP:PORT`.
   - **Android Share Sheet -> Save to Chroot:** Share files or text from any Android app directly into a chosen distro folder.
   - **Custom Login User (Non-Root):** Choose any Linux user from `/etc/passwd` or create a new non-root user directly from Distro Detail.
