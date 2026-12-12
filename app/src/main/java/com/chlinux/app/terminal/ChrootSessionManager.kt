@@ -73,8 +73,8 @@ object ChrootSessionManager {
             session
         }
         publishAndSync()
-        if (autoWakeLock && ctx != null) {
-            ChrootTerminalService.toggleWakeLock(ctx, created.sessionId)
+        if (autoWakeLock) {
+            ctx?.let { ChrootTerminalService.toggleWakeLock(it, created.sessionId) }
         }
         return created
     }
