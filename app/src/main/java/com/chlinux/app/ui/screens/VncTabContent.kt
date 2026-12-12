@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Download
@@ -74,6 +75,7 @@ fun VncTabContent(
     onStartAndOpenVnc: (InstalledDistro) -> Unit,
     onStopVnc: (InstalledDistro) -> Unit,
     onSetupVncDesktop: (InstalledDistro, desktopEnv: String, password: String) -> Unit,
+    onInstallVncAudio: (InstalledDistro) -> Unit,
     onSaveVncConfig: (InstalledDistro, VncConfig) -> Unit,
     onEnableTermuxX11: (InstalledDistro) -> Unit
 ) {
@@ -92,6 +94,7 @@ fun VncTabContent(
     var vncDesktopInput by remember { mutableStateOf("xfce4") }
     var vncPasswordInput by remember { mutableStateOf("") }
     var vncLocalhostOnly by remember { mutableStateOf(true) }
+    var vncAudioEnabled by remember { mutableStateOf(true) }
 
     var showCustomConnectDialog by remember { mutableStateOf(false) }
     var customHost by remember { mutableStateOf("127.0.0.1") }
@@ -375,7 +378,8 @@ fun VncTabContent(
                                     }
                                 }
                                 Text(
-                                    text = "${cfg.desktopEnv.uppercase()} • $resText • :${cfg.displayNumber} (${cfg.port}) • $netText",
+                                    text = "${cfg.desktopEnv.uppercase()} • $resText • :${cfg.displayNumber} (${cfg.port}) • $netText" +
+                                        if (cfg.audioEnabled && item.pulseInstalled) " • Audio" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontFamily = FontFamily.Monospace,
                                     color = cs.onSurfaceVariant
@@ -433,6 +437,7 @@ fun VncTabContent(
                                     vncDesktopInput = cfg.desktopEnv
                                     vncPasswordInput = cfg.password
                                     vncLocalhostOnly = cfg.localhostOnly
+                                    vncAudioEnabled = cfg.audioEnabled
                                 },
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -440,13 +445,24 @@ fun VncTabContent(
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("Settings", maxLines = 1)
                             }
-                            OutlinedButton(
-                                onClick = { openExternalVnc(d) },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("External", maxLines = 1)
+                            if (item.vncInstalled && !item.pulseInstalled) {
+                                FilledTonalButton(
+                                    onClick = { onInstallVncAudio(d) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Audio", maxLines = 1)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { openExternalVnc(d) },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("External", maxLines = 1)
+                                }
                             }
                             OutlinedButton(
                                 onClick = { onEnableTermuxX11(d) },
@@ -623,6 +639,29 @@ fun VncTabContent(
                             onCheckedChange = { vncLocalhostOnly = it }
                         )
                     }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Built-in Audio (PulseAudio)",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "Stream Linux desktop audio directly to Android speaker",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = vncAudioEnabled,
+                            onCheckedChange = { vncAudioEnabled = it }
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -636,7 +675,8 @@ fun VncTabContent(
                             depth = 24,
                             localhostOnly = vncLocalhostOnly,
                             desktopEnv = vncDesktopInput,
-                            password = vncPasswordInput
+                            password = vncPasswordInput,
+                            audioEnabled = vncAudioEnabled
                         )
                         configTargetDistro = null
                         onSaveVncConfig(target, newCfg)

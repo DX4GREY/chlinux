@@ -19,12 +19,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
@@ -39,6 +42,7 @@ import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
@@ -96,7 +100,8 @@ import com.chlinux.app.distro.VncConfig
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.terminal.PtySession
-import com.chlinux.app.ui.components.SettingsDialog
+import com.chlinux.app.update.AppUpdateChecker
+import com.chlinux.app.update.ReleaseUpdateInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
@@ -109,9 +114,12 @@ fun HomeScreen(
     distros: List<DistroOverviewItem>,
     isLoading: Boolean,
     selectedTab: Int,
+    availableUpdate: ReleaseUpdateInfo? = null,
+    onDismissUpdate: () -> Unit = {},
     onSelectTab: (Int) -> Unit,
     onRefresh: () -> Unit,
     onAddDistro: () -> Unit,
+    onOpenSettings: () -> Unit,
     onSelectDistro: (InstalledDistro) -> Unit,
     onQuickOpenTerminal: (InstalledDistro) -> Unit,
     onQuickToggleMount: (DistroOverviewItem) -> Unit,
@@ -124,6 +132,7 @@ fun HomeScreen(
     onStartAndOpenVnc: (InstalledDistro) -> Unit,
     onStopVnc: (InstalledDistro) -> Unit,
     onSetupVncDesktop: (InstalledDistro, desktopEnv: String, password: String) -> Unit,
+    onInstallVncAudio: (InstalledDistro) -> Unit,
     onSaveVncConfig: (InstalledDistro, VncConfig) -> Unit,
     onEnableTermuxX11: (InstalledDistro) -> Unit
 ) {
@@ -134,7 +143,6 @@ fun HomeScreen(
     val wakeLockHolders by ChrootSessionManager.wakeLockHolders.collectAsState()
 
     var showAboutDialog by remember { mutableStateOf(false) }
-    var showSettingsDialog by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var hostStats by remember { mutableStateOf<HostSystemStats?>(null) }
@@ -210,7 +218,7 @@ fun HomeScreen(
                             contentDescription = "Android Root Shell"
                         )
                     }
-                    IconButton(onClick = { showSettingsDialog = true }) {
+                    IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Rounded.Settings,
                             contentDescription = "Settings"
@@ -285,6 +293,7 @@ fun HomeScreen(
                     onStartAndOpenVnc = onStartAndOpenVnc,
                     onStopVnc = onStopVnc,
                     onSetupVncDesktop = onSetupVncDesktop,
+                    onInstallVncAudio = onInstallVncAudio,
                     onSaveVncConfig = onSaveVncConfig,
                     onEnableTermuxX11 = onEnableTermuxX11
                 )
@@ -504,8 +513,89 @@ fun HomeScreen(
         }
     }
 
-    if (showSettingsDialog) {
-        SettingsDialog(onDismiss = { showSettingsDialog = false })
+    // Automatic Update Available Dialog on Home
+    if (availableUpdate != null) {
+        val installedVer = remember(context) { AppUpdateChecker.getInstalledVersionName(context) }
+        AlertDialog(
+            onDismissRequest = onDismissUpdate,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.SystemUpdate,
+                    contentDescription = null,
+                    tint = cs.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "Update Available",
+                    fontWeight = FontWeight.SemiBold
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = cs.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "v$installedVer  →  ${availableUpdate.latestTag}",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = cs.onPrimaryContainer,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        )
+                    }
+                    if (availableUpdate.releaseNotes.isNotBlank()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 220.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            Text(
+                                text = availableUpdate.releaseNotes.take(900),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "A new version of ChLinux (${availableUpdate.latestTag}) is ready to download from GitHub Releases.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = availableUpdate.apkDownloadUrl ?: availableUpdate.releaseUrl
+                        onDismissUpdate()
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        } catch (_: Throwable) {
+                        }
+                    }
+                ) {
+                    Text("Download")
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissUpdate) {
+                    Text("Later")
+                }
+            }
+        )
     }
 
     if (showAboutDialog) {

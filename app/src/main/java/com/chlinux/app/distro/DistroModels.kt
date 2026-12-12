@@ -45,9 +45,11 @@ data class VncConfig(
     val depth: Int = 24,
     val localhostOnly: Boolean = true,
     val desktopEnv: String = "xfce4",
-    val password: String = ""
+    val password: String = "",
+    val audioEnabled: Boolean = true
 ) {
     val port: Int get() = 5900 + displayNumber.coerceIn(1, 99)
+    val audioPort: Int get() = 4711 + displayNumber.coerceIn(1, 99)
 }
 
 data class CustomMountStatusItem(
@@ -192,7 +194,8 @@ data class DistroOverviewItem(
     val sizeFormatted: String = "—",
     val activeSession: Boolean = false,
     val vncRunning: Boolean = false,
-    val vncInstalled: Boolean = false
+    val vncInstalled: Boolean = false,
+    val pulseInstalled: Boolean = false
 ) {
     val isFullyMounted: Boolean get() = mountedCount == totalMounts
 }

@@ -90,7 +90,8 @@ object ChrootManager {
                         depth = vncObj.optInt("depth", 24),
                         localhostOnly = vncObj.optBoolean("localhostOnly", true),
                         desktopEnv = vncObj.optString("desktopEnv", "xfce4").ifBlank { "xfce4" },
-                        password = vncObj.optString("password", "")
+                        password = vncObj.optString("password", ""),
+                        audioEnabled = vncObj.optBoolean("audioEnabled", true)
                     )
                 } else {
                     VncConfig()
@@ -156,6 +157,7 @@ object ChrootManager {
                 put("localhostOnly", d.vncConfig.localhostOnly)
                 put("desktopEnv", d.vncConfig.desktopEnv)
                 put("password", d.vncConfig.password)
+                put("audioEnabled", d.vncConfig.audioEnabled)
             }
             val obj = JSONObject().apply {
                 put("id", d.id)
@@ -245,6 +247,12 @@ CHLINUX_META_EOF
                         break
                     fi
                 done
+                for pb in /usr/bin/pulseaudio /usr/local/bin/pulseaudio; do
+                    if [ -x "${'$'}d${'$'}pb" ]; then
+                        echo "PULSE:${'$'}d"
+                        break
+                    fi
+                done
                 for lf in "${'$'}d"/tmp/.X*-lock; do
                     if [ -f "${'$'}lf" ]; then
                         echo "LOCK:${'$'}d:${'$'}(basename "${'$'}lf")"
@@ -266,12 +274,16 @@ CHLINUX_META_EOF
         val listeningPorts = parseListeningTcpPortsFromProc(tcpRaw)
 
         val vncInstalledPaths = mutableSetOf<String>()
+        val pulseInstalledPaths = mutableSetOf<String>()
         val vncLocksByPath = mutableMapOf<String, MutableSet<String>>()
         vncRaw.lineSequence().forEach { line ->
             val trimmed = line.trim()
             when {
                 trimmed.startsWith("BIN:") -> {
                     vncInstalledPaths.add(trimmed.removePrefix("BIN:").trimEnd('/'))
+                }
+                trimmed.startsWith("PULSE:") -> {
+                    pulseInstalledPaths.add(trimmed.removePrefix("PULSE:").trimEnd('/'))
                 }
                 trimmed.startsWith("LOCK:") -> {
                     val rest = trimmed.removePrefix("LOCK:")
@@ -301,7 +313,8 @@ CHLINUX_META_EOF
                 sizeFormatted = if (cachedSize != null) formatBytes(cachedSize) else "...",
                 activeSession = distro.id in activeSessionDistroIds,
                 vncRunning = vncRunning,
-                vncInstalled = cleanRoot in vncInstalledPaths
+                vncInstalled = cleanRoot in vncInstalledPaths,
+                pulseInstalled = cleanRoot in pulseInstalledPaths
             )
         }
     }
@@ -1120,6 +1133,7 @@ EOF
             export HOME="/root"
             export USER="root"
             export TMPDIR="/tmp"
+            export PULSE_SERVER="unix:/tmp/chlinux-pulse.sock"
             unset SESSION_MANAGER
             unset DBUS_SESSION_BUS_ADDRESS
             export XDG_RUNTIME_DIR=/tmp/runtime-root
@@ -1167,7 +1181,16 @@ EOF
         val vncDir = "$root/root/.vnc"
         val xstartupPath = "$vncDir/xstartup"
         val passwdPath = "$vncDir/passwd"
+        val pulsePaPath = "$vncDir/chlinux-pulse.pa"
         val xstartup = buildXstartupScript(config.desktopEnv)
+        val audioPort = config.audioPort
+
+        val pulsePa = """
+            load-module module-native-protocol-unix auth-anonymous=1 socket=/tmp/chlinux-pulse.sock
+            load-module module-null-sink sink_name=chlinux_out sink_properties=device.description=ChLinux_Audio rate=44100 channels=2
+            set-default-sink chlinux_out
+            load-module module-simple-protocol-tcp rate=44100 format=s16le channels=2 source=chlinux_out.monitor record=true port=$audioPort listen=127.0.0.1
+        """.trimIndent() + "\n"
 
         val passwdCmd = if (config.password.isNotEmpty()) {
             val enc = encryptVncPasswordBytes(config.password)
@@ -1178,14 +1201,75 @@ EOF
         }
 
         val cmd = """
-            mkdir -p ${sq(vncDir)}
+            mkdir -p ${sq(vncDir)} ${sq("$root/etc/profile.d")}
             cat <<'CHLINUX_XSTARTUP_EOF' > ${sq(xstartupPath)}
 $xstartup
 CHLINUX_XSTARTUP_EOF
             chmod 755 ${sq(xstartupPath)}
+            cat <<'CHLINUX_PULSE_PA_EOF' > ${sq(pulsePaPath)}
+$pulsePa
+CHLINUX_PULSE_PA_EOF
+            chmod 644 ${sq(pulsePaPath)}
+            echo 'export PULSE_SERVER="unix:/tmp/chlinux-pulse.sock"' > ${sq("$root/etc/profile.d/chlinux-audio.sh")}
+            chmod 644 ${sq("$root/etc/profile.d/chlinux-audio.sh")}
+            if find ${sq("$root/usr/lib")} -name 'libasound_module_pcm_pulse.so' 2>/dev/null | grep -q .; then
+                cat <<'CHLINUX_ASOUND_EOF' > ${sq("$root/etc/asound.conf")}
+pcm.!default {
+    type pulse
+}
+ctl.!default {
+    type pulse
+}
+CHLINUX_ASOUND_EOF
+                chmod 644 ${sq("$root/etc/asound.conf")}
+            fi
             $passwdCmd
         """.trimIndent()
         RootManager.execFast(cmd)
+    }
+
+    suspend fun prepareAudioInstallScript(distro: InstalledDistro): String = withContext(Dispatchers.IO) {
+        writeVncFiles(distro, distro.vncConfig)
+        val root = distro.rootfsPath.trimEnd('/')
+        val scriptPath = "$root/tmp/chlinux-audio-setup.sh"
+        val script = """
+            #!/bin/sh
+            set -e
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            export DEBIAN_FRONTEND=noninteractive
+            echo "================================================"
+            echo "  ChLinux Built-in VNC Audio Setup (PulseAudio)"
+            echo "================================================"
+            if command -v apt-get >/dev/null 2>&1; then
+                apt-get update
+                apt-get install -y --no-install-recommends pulseaudio pulseaudio-utils libasound2-plugins || apt-get install -y pulseaudio
+            elif command -v apk >/dev/null 2>&1; then
+                apk update
+                apk add --no-cache pulseaudio pulseaudio-utils alsa-plugins-pulse || apk add --no-cache pulseaudio
+            elif command -v pacman >/dev/null 2>&1; then
+                pacman -Sy --noconfirm pulseaudio pulseaudio-alsa || pacman -Sy --noconfirm pulseaudio
+            elif command -v xbps-install >/dev/null 2>&1; then
+                xbps-install -Syu pulseaudio alsa-plugins-pulseaudio || xbps-install -Syu pulseaudio
+            else
+                echo "Unsupported package manager. Please install pulseaudio manually."
+                exit 1
+            fi
+            echo ""
+            echo "================================================"
+            echo "  Audio installed! Restart VNC in the VNC tab"
+            echo "  (Stop -> Start & Open) to activate sound."
+            echo "================================================"
+        """.trimIndent() + "\n"
+        RootManager.execFast(
+            """
+            mkdir -p ${sq("$root/tmp")}
+            cat <<'CHLINUX_AUDIO_SETUP_EOF' > ${sq(scriptPath)}
+$script
+CHLINUX_AUDIO_SETUP_EOF
+            chmod 755 ${sq(scriptPath)}
+            """.trimIndent()
+        )
+        "/bin/sh /tmp/chlinux-audio-setup.sh"
     }
 
     suspend fun prepareVncDesktopSetupScript(
@@ -1203,22 +1287,22 @@ CHLINUX_XSTARTUP_EOF
 
         val (aptPkgs, apkPkgs, pacmanPkgs, xbpsPkgs) = when (desktopEnv.lowercase(Locale.US)) {
             "lxqt" -> listOf(
-                "lxqt-core openbox dbus-x11 xterm fonts-dejavu-core tigervnc-standalone-server tigervnc-common",
-                "lxqt-session openbox dbus-x11 xterm font-dejavu tigervnc",
-                "lxqt openbox xorg-xauth xterm ttf-dejavu tigervnc",
-                "lxqt openbox dbus-x11 xterm dejavu-fonts-ttf tigervnc"
+                "lxqt-core openbox dbus-x11 xterm fonts-dejavu-core tigervnc-standalone-server tigervnc-common pulseaudio pulseaudio-utils libasound2-plugins",
+                "lxqt-session openbox dbus-x11 xterm font-dejavu tigervnc pulseaudio pulseaudio-utils alsa-plugins-pulse",
+                "lxqt openbox xorg-xauth xterm ttf-dejavu tigervnc pulseaudio pulseaudio-alsa",
+                "lxqt openbox dbus-x11 xterm dejavu-fonts-ttf tigervnc pulseaudio alsa-plugins-pulseaudio"
             )
             "openbox" -> listOf(
-                "openbox obconf tint2 dbus-x11 xterm pcmanfm fonts-dejavu-core tigervnc-standalone-server tigervnc-common",
-                "openbox tint2 dbus-x11 xterm pcmanfm font-dejavu tigervnc",
-                "openbox tint2 xorg-xauth xterm pcmanfm ttf-dejavu tigervnc",
-                "openbox tint2 dbus-x11 xterm pcmanfm dejavu-fonts-ttf tigervnc"
+                "openbox obconf tint2 dbus-x11 xterm pcmanfm fonts-dejavu-core tigervnc-standalone-server tigervnc-common pulseaudio pulseaudio-utils libasound2-plugins",
+                "openbox tint2 dbus-x11 xterm pcmanfm font-dejavu tigervnc pulseaudio pulseaudio-utils alsa-plugins-pulse",
+                "openbox tint2 xorg-xauth xterm pcmanfm ttf-dejavu tigervnc pulseaudio pulseaudio-alsa",
+                "openbox tint2 dbus-x11 xterm pcmanfm dejavu-fonts-ttf tigervnc pulseaudio alsa-plugins-pulseaudio"
             )
             else -> listOf(
-                "xfce4 xfce4-terminal dbus-x11 fonts-dejavu-core tigervnc-standalone-server tigervnc-common",
-                "xfce4 xfce4-terminal dbus-x11 font-dejavu tigervnc",
-                "xfce4 xfce4-terminal xorg-xauth ttf-dejavu tigervnc",
-                "xfce4 xfce4-terminal dbus-x11 dejavu-fonts-ttf tigervnc"
+                "xfce4 xfce4-terminal dbus-x11 fonts-dejavu-core tigervnc-standalone-server tigervnc-common pulseaudio pulseaudio-utils libasound2-plugins",
+                "xfce4 xfce4-terminal dbus-x11 font-dejavu tigervnc pulseaudio pulseaudio-utils alsa-plugins-pulse",
+                "xfce4 xfce4-terminal xorg-xauth ttf-dejavu tigervnc pulseaudio pulseaudio-alsa",
+                "xfce4 xfce4-terminal dbus-x11 dejavu-fonts-ttf tigervnc pulseaudio alsa-plugins-pulseaudio"
             )
         }
 
@@ -1298,11 +1382,36 @@ CHLINUX_VNC_SETUP_EOF
         }
 
         val portHex = String.format(Locale.US, "%04X", port)
+        val audioPort = cfg.audioPort
+        val audioPortHex = String.format(Locale.US, "%04X", audioPort)
         val localhostArg = if (cfg.localhostOnly) "-localhost" else ""
         val secArgs = if (cfg.password.isEmpty()) {
             "-SecurityTypes None"
         } else {
             "-SecurityTypes VncAuth -rfbauth /root/.vnc/passwd"
+        }
+
+        val pulseStartSnippet = if (cfg.audioEnabled) {
+            """
+            # Start built-in PulseAudio Simple-TCP bridge on 127.0.0.1:$audioPort
+            if command -v pulseaudio >/dev/null 2>&1 && [ -f /root/.vnc/chlinux-pulse.pa ]; then
+                if ! grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:$audioPortHex[[:space:]]+[0-9A-F]+:[0-9A-F]+[[:space:]]+0A[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                    rm -f /tmp/chlinux-pulse.sock 2>/dev/null || true
+                    mkdir -p /tmp/runtime-root && chmod 700 /tmp/runtime-root
+                    if command -v setsid >/dev/null 2>&1; then
+                        XDG_RUNTIME_DIR=/tmp/runtime-root setsid pulseaudio --exit-idle-time=-1 --disallow-exit -n -F /root/.vnc/chlinux-pulse.pa >/root/.vnc/pulseaudio.log 2>&1 </dev/null &
+                    else
+                        XDG_RUNTIME_DIR=/tmp/runtime-root nohup pulseaudio --exit-idle-time=-1 --disallow-exit -n -F /root/.vnc/chlinux-pulse.pa >/root/.vnc/pulseaudio.log 2>&1 </dev/null &
+                    fi
+                    for pi in 1 2 3 4; do
+                        [ -S /tmp/chlinux-pulse.sock ] && break
+                        sleep 0.25
+                    done
+                fi
+            fi
+            """.trimIndent()
+        } else {
+            ""
         }
 
         val inner = if (start) {
@@ -1312,9 +1421,12 @@ CHLINUX_VNC_SETUP_EOF
             export USER="root"
             export TMPDIR="/tmp"
             export LANG="C.UTF-8"
+            export PULSE_SERVER="unix:/tmp/chlinux-pulse.sock"
             $envExports
             mkdir -p /tmp/.X11-unix /root/.vnc
             chmod 1777 /tmp /tmp/.X11-unix 2>/dev/null || true
+
+            $pulseStartSnippet
 
             is_port_open() {
                 grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:$portHex[[:space:]]+[0-9A-F]+:[0-9A-F]+[[:space:]]+0A[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null
@@ -1380,8 +1492,9 @@ CHLINUX_VNC_SETUP_EOF
             export HOME="/root"
             export USER="root"
             pkill -f "[X]tigervnc.*:$disp|[X]vnc.*:$disp|[X]tightvnc.*:$disp" 2>/dev/null || true
+            pkill -f "[p]ulseaudio.*chlinux-pulse.pa" 2>/dev/null || true
             tigervncserver -kill :$disp >/dev/null 2>&1 || vncserver -kill :$disp >/dev/null 2>&1 || true
-            rm -f /tmp/.X$disp-lock /tmp/.X11-unix/X$disp 2>/dev/null || true
+            rm -f /tmp/.X$disp-lock /tmp/.X11-unix/X$disp /tmp/chlinux-pulse.sock 2>/dev/null || true
             echo "VNC server :$disp stopped"
             """.trimIndent()
         }
@@ -1717,6 +1830,7 @@ CHLINUX_VNC_SETUP_EOF
             export COLORTERM="truecolor"
             export LANG="C.UTF-8"
             export TMPDIR="/tmp"
+            export PULSE_SERVER="unix:/tmp/chlinux-pulse.sock"
             $customExports
             $execLine
         """.trimIndent()

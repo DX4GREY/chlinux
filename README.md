@@ -39,7 +39,8 @@ Created by **Dx4Grey**.
     - Separate **Distros** & **VNC** bottom navigation tabs on Home with a live badge counter for running VNC servers.
     - **Active VNC Sessions List:** View all running VNC desktops (`LIVE :1`, resolution, port, address) with 1-tap **Open Desktop**, **Stop**, external `vnc://` launch, and **+ Custom VNC** connection to any remote host.
     - **Built-in Fullscreen RFB 3.8 VNC Viewer** (`ZRLE`, `Zlib`, `CopyRect`, `Raw`, `DesktopSize`, VNC DES Auth, bidirectional clipboard) with true immersive edge-to-edge fullscreen, **draggable floating control bubble**, **Trackpad & Direct Touch** modes, pinch-to-zoom, 2-finger scroll/right-click, Landscape/Portrait toggle, and floating Desktop Extra Keys (`ESC`, `TAB`, `CTRL`, `ALT`, `WIN`, `F1–F11`).
-    - **One-Tap Desktop & VNC Setup Wizard:** Installs TigerVNC + **XFCE4**, **LXQt**, or **Openbox** live in a terminal tab and configures `~/.vnc/xstartup` & `~/.vnc/passwd` automatically.
+    - **Built-in Native VNC Audio (Zero Termux Needed):** Streams chroot PulseAudio (`module-simple-protocol-tcp`, 44.1 kHz stereo 16-bit PCM) directly into Android's low-latency `AudioTrack` inside the VNC viewer, with 1-tap **Mute/Unmute**, automatic PulseAudio lifecycle, and a 1-tap **Audio** installer button on existing distros.
+    - **One-Tap Desktop & VNC Setup Wizard:** Installs TigerVNC + **XFCE4**, **LXQt**, or **Openbox** + **PulseAudio** live in a terminal tab and configures `~/.vnc/xstartup`, `~/.vnc/passwd`, and PulseAudio automatically.
     - **Per-Distro VNC Settings & Termux-X11 Bridge:** Configure resolution (`720p`, `900p`, `1080p`, `Auto Screen`), display number, password, and Localhost vs LAN access, plus **Termux-X11** bridge setup.
   - **Listening TCP Ports Viewer:** Live chroot listening TCP ports with tap-to-copy `IP:PORT`.
   - **Android Share Sheet -> Save to Chroot:** Share files or text from any Android app directly into a chosen distro folder.
@@ -71,7 +72,7 @@ Created by **Dx4Grey**.
   - **Active Sessions Banner & Unmount All:** Live overview of running PTY sessions with **Resume** and **Close All**, plus one-tap **Unmount All** for mounted distros.
   - **Host System Resource Monitor:** Live RAM usage, `/data` free storage, and tap-to-copy Local IP address.
   - **Pull-to-Refresh, Quick Filter & Android Host Root Shell:** Pull down to refresh stats, filter distros instantly, or open a direct Android `su` root shell tab from the top bar.
-  - **Global Settings & Update Checker:** Switch app theme (**System / Light / Dark / AMOLED Black**), configure default terminal font size, cursor style (**Block / Underline / Bar**), **Keep Screen On**, and check for new ChLinux releases on GitHub.
+  - **Dedicated Settings Page & Automatic Update Checker:** Full-page Material 3 Settings screen for live App Theme switching (**System / Light / Dark / AMOLED Black**), default terminal font size, 7 color schemes, cursor style (**Block / Underline / Bar**), **Keep Screen On**, Extra Keys & Bell haptics, and automatic GitHub Release update prompt on Home when a newer version is available.
 
 - **AOSP Material 3 & Monet Adaptive Icon**
   - Follows system Light/Dark mode and Material You Dynamic Color automatically.

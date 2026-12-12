@@ -37,6 +37,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FitScreen
 import androidx.compose.material.icons.rounded.Keyboard
@@ -84,6 +86,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.terminal.TerminalPrefs
+import com.chlinux.app.vnc.VncAudioPlayer
 import com.chlinux.app.vnc.VncCanvasView
 import com.chlinux.app.vnc.VncClient
 import com.chlinux.app.vnc.VncConnectionState
@@ -97,6 +100,8 @@ fun VncViewerScreen(
     host: String = "127.0.0.1",
     port: Int = distro.vncConfig.port,
     password: String = distro.vncConfig.password,
+    audioEnabled: Boolean = distro.vncConfig.audioEnabled,
+    audioPort: Int = distro.vncConfig.audioPort,
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -111,6 +116,8 @@ fun VncViewerScreen(
     var menuExpanded by remember { mutableStateOf(false) }
     var showExtraKeys by remember { mutableStateOf(false) }
     var isLandscapeLocked by remember { mutableStateOf(false) }
+    var audioMuted by remember { mutableStateOf(!audioEnabled) }
+    var audioConnected by remember { mutableStateOf(false) }
 
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
@@ -180,6 +187,28 @@ fun VncViewerScreen(
         vncClient.connect()
         onDispose {
             vncClient.disconnect()
+        }
+    }
+
+    val audioPlayer = remember(host, audioPort, audioEnabled) {
+        if (audioEnabled && audioPort > 0) {
+            VncAudioPlayer(
+                host = host,
+                port = audioPort,
+                onAudioStateChanged = { connected -> audioConnected = connected }
+            )
+        } else {
+            null
+        }
+    }
+
+    DisposableEffect(audioPlayer) {
+        if (audioPlayer != null) {
+            audioPlayer.setMuted(audioMuted)
+            audioPlayer.start()
+        }
+        onDispose {
+            audioPlayer?.stop()
         }
     }
 
@@ -402,6 +431,32 @@ fun VncViewerScreen(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = "Desktop Extra Keys",
                             tint = if (showExtraKeys) cs.primary else cs.onSurface,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = {
+                            audioMuted = !audioMuted
+                            audioPlayer?.setMuted(audioMuted)
+                            val statusText = when {
+                                audioPlayer == null -> "Audio disabled in VNC settings"
+                                audioMuted -> "Audio muted"
+                                audioConnected -> "Audio unmuted"
+                                else -> "Audio unmuted (waiting for PulseAudio)"
+                            }
+                            Toast.makeText(context, statusText, Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (audioMuted || audioPlayer == null) {
+                                Icons.AutoMirrored.Rounded.VolumeOff
+                            } else {
+                                Icons.AutoMirrored.Rounded.VolumeUp
+                            },
+                            contentDescription = if (audioMuted) "Unmute Audio" else "Mute Audio",
+                            tint = if (!audioMuted && audioConnected) cs.primary else cs.onSurfaceVariant,
                             modifier = Modifier.size(19.dp)
                         )
                     }

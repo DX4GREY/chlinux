@@ -56,10 +56,14 @@ import com.chlinux.app.ui.components.SplashScreen
 import com.chlinux.app.ui.screens.DistroDetailScreen
 import com.chlinux.app.ui.screens.HomeScreen
 import com.chlinux.app.ui.screens.RootGateScreen
+import com.chlinux.app.ui.screens.SettingsScreen
 import com.chlinux.app.ui.screens.SetupScreen
 import com.chlinux.app.ui.screens.TerminalScreen
 import com.chlinux.app.ui.screens.VncViewerScreen
 import com.chlinux.app.ui.theme.ChLinuxTheme
+import com.chlinux.app.update.AppUpdateChecker
+import com.chlinux.app.update.ReleaseUpdateInfo
+import com.chlinux.app.update.UpdateCheckResult
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -81,13 +85,16 @@ private sealed class AppRoute {
     data object RootGate : AppRoute()
     data class Setup(val canGoBack: Boolean) : AppRoute()
     data object Home : AppRoute()
+    data object Settings : AppRoute()
     data class DistroDetail(val distro: InstalledDistro) : AppRoute()
     data class Terminal(val distro: InstalledDistro, val sessionId: String? = null) : AppRoute()
     data class VncViewer(
         val distro: InstalledDistro,
         val host: String = "127.0.0.1",
         val port: Int = distro.vncConfig.port,
-        val password: String = distro.vncConfig.password
+        val password: String = distro.vncConfig.password,
+        val audioEnabled: Boolean = distro.vncConfig.audioEnabled,
+        val audioPort: Int = distro.vncConfig.audioPort
     ) : AppRoute()
 }
 
@@ -205,6 +212,9 @@ private fun ChLinuxApp(
 
     var distroOverviews by remember { mutableStateOf<List<DistroOverviewItem>>(emptyList()) }
     var isLoadingHome by remember { mutableStateOf(false) }
+
+    var availableUpdate by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var hasAutoCheckedUpdate by remember { mutableStateOf(false) }
 
     val pendingTarget by pendingOpenTerminal.collectAsState()
     val sharePayload by pendingShare.collectAsState()
@@ -337,6 +347,18 @@ private fun ChLinuxApp(
         runRootCheckAndRoute(fromSplash = true)
     }
 
+    // Automatic GitHub update check once per app session when Home is displayed
+    LaunchedEffect(route) {
+        if (route is AppRoute.Home && !hasAutoCheckedUpdate) {
+            hasAutoCheckedUpdate = true
+            val installedVer = AppUpdateChecker.getInstalledVersionName(context)
+            val result = AppUpdateChecker.checkForUpdate(installedVer)
+            if (result is UpdateCheckResult.UpdateAvailable) {
+                availableUpdate = result.info
+            }
+        }
+    }
+
     LaunchedEffect(pendingTarget, rootStatus?.granted) {
         val target = pendingTarget ?: return@LaunchedEffect
         if (rootStatus?.granted != true) return@LaunchedEffect
@@ -369,6 +391,9 @@ private fun ChLinuxApp(
             is AppRoute.DistroDetail -> {
                 route = AppRoute.Home
                 scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
+            }
+            is AppRoute.Settings -> {
+                route = AppRoute.Home
             }
             is AppRoute.Setup -> {
                 if (current.canGoBack) {
@@ -415,6 +440,8 @@ private fun ChLinuxApp(
                     distros = distroOverviews,
                     isLoading = isLoadingHome,
                     selectedTab = homeSelectedTab,
+                    availableUpdate = availableUpdate,
+                    onDismissUpdate = { availableUpdate = null },
                     onSelectTab = { tab ->
                         homeSelectedTab = tab
                         if (tab == 1) {
@@ -426,6 +453,9 @@ private fun ChLinuxApp(
                     },
                     onAddDistro = {
                         route = AppRoute.Setup(canGoBack = true)
+                    },
+                    onOpenSettings = {
+                        route = AppRoute.Settings
                     },
                     onSelectDistro = { selected ->
                         route = AppRoute.DistroDetail(selected)
@@ -518,7 +548,9 @@ private fun ChLinuxApp(
                             distro = customDistro,
                             host = host,
                             port = port,
-                            password = password
+                            password = password,
+                            audioEnabled = false,
+                            audioPort = 0
                         )
                     },
                     onStartAndOpenVnc = { targetDistro ->
@@ -585,6 +617,28 @@ private fun ChLinuxApp(
                             session.writeText("$cmd\r")
                         }
                     },
+                    onInstallVncAudio = { targetDistro ->
+                        scope.launch {
+                            val statuses = ChrootManager.getMountStatuses(targetDistro)
+                            if (statuses.any { !it.isMounted }) {
+                                shortcutBusyMessage = "Mounting ${targetDistro.name}..."
+                                val (okM, msgM) = ChrootManager.mountAll(targetDistro)
+                                if (!okM) {
+                                    shortcutBusyMessage = null
+                                    Toast.makeText(context, msgM, Toast.LENGTH_LONG).show()
+                                    return@launch
+                                }
+                            }
+                            shortcutBusyMessage = "Preparing PulseAudio installer..."
+                            val cmd = ChrootManager.prepareAudioInstallScript(targetDistro)
+                            shortcutBusyMessage = null
+                            val session = ChrootSessionManager.createNewSession(targetDistro)
+                            session.start()
+                            route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
+                            delay(700L)
+                            session.writeText("$cmd\r")
+                        }
+                    },
                     onSaveVncConfig = { targetDistro, newCfg ->
                         scope.launch {
                             shortcutBusyMessage = "Saving VNC settings..."
@@ -607,6 +661,12 @@ private fun ChLinuxApp(
                             refreshHomeDistros(forceSizeRefresh = false)
                         }
                     }
+                )
+            }
+
+            is AppRoute.Settings -> {
+                SettingsScreen(
+                    onBack = { route = AppRoute.Home }
                 )
             }
 
@@ -657,6 +717,8 @@ private fun ChLinuxApp(
                     host = current.host,
                     port = current.port,
                     password = current.password,
+                    audioEnabled = current.audioEnabled,
+                    audioPort = current.audioPort,
                     onBack = {
                         homeSelectedTab = 1
                         route = AppRoute.Home
