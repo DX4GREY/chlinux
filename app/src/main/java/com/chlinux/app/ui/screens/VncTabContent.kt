@@ -439,36 +439,40 @@ fun VncTabContent(
                                     vncLocalhostOnly = cfg.localhostOnly
                                     vncAudioEnabled = cfg.audioEnabled
                                 },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Settings", maxLines = 1)
+                                Text("Settings", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (item.vncInstalled && !item.pulseInstalled) {
                                 FilledTonalButton(
                                     onClick = { onInstallVncAudio(d) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Audio", maxLines = 1)
+                                    Text("Audio", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             } else {
                                 OutlinedButton(
                                     onClick = { openExternalVnc(d) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(15.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("External", maxLines = 1)
+                                    Text("External", maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                             OutlinedButton(
                                 onClick = { onEnableTermuxX11(d) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                Text("X11", maxLines = 1)
+                                Text("X11", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

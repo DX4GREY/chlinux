@@ -36,6 +36,8 @@ class VncCanvasView(context: Context) : View(context) {
             }
         }
 
+    var trackpadSensitivity: Float = 1.35f
+
     var ctrlSticky: Boolean = false
     var altSticky: Boolean = false
     var superSticky: Boolean = false
@@ -299,7 +301,7 @@ class VncCanvasView(context: Context) : View(context) {
                     lastTouchY = event.y
 
                     if (inputMode == VncInputMode.TRACKPAD) {
-                        val sens = (1.35f / scale).coerceIn(0.6f, 2.5f)
+                        val sens = (trackpadSensitivity / scale).coerceIn(0.35f, 4.0f)
                         cursorX = (cursorX + dx * sens).coerceIn(0f, (c.fbWidth - 1).toFloat())
                         cursorY = (cursorY + dy * sens).coerceIn(0f, (c.fbHeight - 1).toFloat())
                         c.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), 0)

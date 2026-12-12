@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import com.chlinux.app.root.RootManager
+import com.chlinux.app.terminal.TerminalPrefs
 import com.github.luben.zstd.ZstdInputStream
 import com.github.luben.zstd.ZstdOutputStream
 import kotlinx.coroutines.Dispatchers
@@ -2234,6 +2235,13 @@ CHLINUX_VNC_SETUP_EOF
             emit("Preparing RootFS", "Normalized nested rootfs layout...", null, "-> Flattened nested rootfs directory", false, false, null)
         }
 
+        val defaultDnsContent = TerminalPrefs.cachedDefaultDns
+            .split(',', ' ', '\n')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n") { "nameserver $it" }
+            .ifBlank { "nameserver 8.8.8.8\nnameserver 1.1.1.1" }
+
         emit("Configuring System", "Setting up mountpoints (including /dev/shm tmpfs), DNS, hosts, and Android network groups...", null, "-> Configuring mountpoints (dev, dev/pts, dev/shm, proc, sys, system, sdcard) & DNS", false, false, null)
         val bootstrapScript = """
             ROOT=${sq(rootfsPath)}
@@ -2242,8 +2250,7 @@ CHLINUX_VNC_SETUP_EOF
 
             rm -f "${'$'}ROOT/etc/resolv.conf"
             cat <<'EOF' > "${'$'}ROOT/etc/resolv.conf"
-nameserver 8.8.8.8
-nameserver 1.1.1.1
+$defaultDnsContent
 EOF
             chmod 644 "${'$'}ROOT/etc/resolv.conf"
 

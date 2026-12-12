@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets
 class TerminalEmulator(
     initialRows: Int = 24,
     initialCols: Int = 80,
+    maxScrollback: Int = 2500,
     private val onSendResponse: (ByteArray) -> Unit = {},
     private val onTitleChanged: (String) -> Unit = {},
     private val onBell: () -> Unit = {}
@@ -20,7 +21,7 @@ class TerminalEmulator(
     var cols: Int = initialCols.coerceAtLeast(10)
         private set
 
-    private val mainBuffer = TerminalBuffer(rows, cols, maxScrollback = 2500)
+    private val mainBuffer = TerminalBuffer(rows, cols, maxScrollback = maxScrollback.coerceIn(500, 10000))
     private val altBuffer = TerminalBuffer(rows, cols, maxScrollback = 0)
     var usingAltScreen: Boolean = false
         private set

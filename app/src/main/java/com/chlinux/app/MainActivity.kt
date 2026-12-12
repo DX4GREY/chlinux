@@ -125,7 +125,8 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         setContent {
             val themeMode by TerminalPrefs.themeMode.collectAsState()
-            ChLinuxTheme(themeMode = themeMode) {
+            val dynamicColor by TerminalPrefs.dynamicColor.collectAsState()
+            ChLinuxTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
                 ChLinuxApp(
                     pendingOpenTerminal = pendingOpenTerminal,
                     onConsumedPendingOpen = { pendingOpenTerminal.value = null },
@@ -351,10 +352,12 @@ private fun ChLinuxApp(
     LaunchedEffect(route) {
         if (route is AppRoute.Home && !hasAutoCheckedUpdate) {
             hasAutoCheckedUpdate = true
-            val installedVer = AppUpdateChecker.getInstalledVersionName(context)
-            val result = AppUpdateChecker.checkForUpdate(installedVer)
-            if (result is UpdateCheckResult.UpdateAvailable) {
-                availableUpdate = result.info
+            if (TerminalPrefs.getAutoCheckUpdates(context)) {
+                val installedVer = AppUpdateChecker.getInstalledVersionName(context)
+                val result = AppUpdateChecker.checkForUpdate(installedVer)
+                if (result is UpdateCheckResult.UpdateAvailable) {
+                    availableUpdate = result.info
+                }
             }
         }
     }
@@ -666,6 +669,7 @@ private fun ChLinuxApp(
 
             is AppRoute.Settings -> {
                 SettingsScreen(
+                    rootStatus = rootStatus,
                     onBack = { route = AppRoute.Home }
                 )
             }

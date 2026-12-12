@@ -112,10 +112,12 @@ fun VncViewerScreen(
 
     var connState by remember { mutableStateOf<VncConnectionState>(VncConnectionState.Connecting("Connecting...")) }
     var reconnectNonce by remember { mutableIntStateOf(0) }
-    var inputMode by remember { mutableStateOf(VncInputMode.TRACKPAD) }
+    var inputMode by remember { mutableStateOf(TerminalPrefs.getVncDefaultInputMode(context)) }
+    val trackpadSensitivity = remember { TerminalPrefs.getVncTrackpadSensitivity(context) }
+    val autoLandscape = remember { TerminalPrefs.getVncAutoLandscape(context) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showExtraKeys by remember { mutableStateOf(false) }
-    var isLandscapeLocked by remember { mutableStateOf(false) }
+    var isLandscapeLocked by remember { mutableStateOf(autoLandscape) }
     var audioMuted by remember { mutableStateOf(!audioEnabled) }
     var audioConnected by remember { mutableStateOf(false) }
 
@@ -139,6 +141,10 @@ fun VncViewerScreen(
             0
         }
         val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+
+        if (autoLandscape) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
 
         if (window != null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -232,6 +238,7 @@ fun VncViewerScreen(
                 VncCanvasView(ctx).apply {
                     this.client = vncClient
                     this.inputMode = inputMode
+                    this.trackpadSensitivity = trackpadSensitivity
                     this.keepScreenOn = keepScreenOn
                     this.onModifierConsumed = {
                         ctrlSticky = false
@@ -244,6 +251,7 @@ fun VncViewerScreen(
             update = { v ->
                 v.client = vncClient
                 v.inputMode = inputMode
+                v.trackpadSensitivity = trackpadSensitivity
                 v.keepScreenOn = keepScreenOn
                 v.ctrlSticky = ctrlSticky
                 v.altSticky = altSticky

@@ -23,6 +23,7 @@ class PtySession(
     val distro: InstalledDistro,
     initialRows: Int = 28,
     initialCols: Int = 80,
+    maxScrollback: Int = TerminalPrefs.DEFAULT_SCROLLBACK_LINES,
     private val onStateChanged: () -> Unit = {},
     private val onSessionExited: (String) -> Unit = {}
 ) {
@@ -66,6 +67,7 @@ class PtySession(
     val emulator: TerminalEmulator = TerminalEmulator(
         initialRows = initialRows,
         initialCols = initialCols,
+        maxScrollback = maxScrollback,
         onSendResponse = { bytes -> writeBytes(bytes) },
         onTitleChanged = { newTitle ->
             if (newTitle.isNotBlank()) {

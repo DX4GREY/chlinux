@@ -52,6 +52,11 @@ object ChrootSessionManager {
      * Always creates a brand new multi-session tab for [distro].
      */
     fun createNewSession(distro: InstalledDistro): PtySession {
+        val ctx = appContext
+        val scrollback = ctx?.let { TerminalPrefs.getScrollbackLines(it) }
+            ?: TerminalPrefs.DEFAULT_SCROLLBACK_LINES
+        val autoWakeLock = ctx?.let { TerminalPrefs.getAutoAcquireWakeLock(it) } ?: false
+
         val created = synchronized(lock) {
             val nextIdx = (distroCounters[distro.id] ?: 0) + 1
             distroCounters[distro.id] = nextIdx
@@ -60,6 +65,7 @@ object ChrootSessionManager {
                 sessionId = sid,
                 sessionIndex = nextIdx,
                 distro = distro,
+                maxScrollback = scrollback,
                 onStateChanged = { publishAndSync() },
                 onSessionExited = { exitedId -> removeExitedSession(exitedId) }
             )
@@ -67,6 +73,9 @@ object ChrootSessionManager {
             session
         }
         publishAndSync()
+        if (autoWakeLock && ctx != null) {
+            ChrootTerminalService.toggleWakeLock(ctx, created.sessionId)
+        }
         return created
     }
 

@@ -161,6 +161,10 @@ fun TerminalScreen(
     val keepScreenOn = remember { TerminalPrefs.getKeepScreenOn(context) }
     val colorScheme = remember { TerminalPrefs.getColorScheme(context) }
     val hapticEnabled = remember { TerminalPrefs.getHapticEnabled(context) }
+    val showExtraKeys = remember { TerminalPrefs.getShowExtraKeys(context) }
+    val autoShowKeyboard = remember { TerminalPrefs.getAutoShowKeyboard(context) }
+    val confirmCloseTab = remember { TerminalPrefs.getConfirmCloseTab(context) }
+    var pendingCloseSessionId by remember { mutableStateOf<String?>(null) }
     var terminalViewRef by remember { mutableStateOf<TerminalCanvasView?>(null) }
 
     val screenScope = rememberCoroutineScope()
@@ -230,6 +234,15 @@ fun TerminalScreen(
         showTabGrid = false
     }
 
+    fun requestCloseSession(sid: String) {
+        val target = ChrootSessionManager.findSessionById(sid)
+        if (confirmCloseTab && target != null && target.isRunning.value) {
+            pendingCloseSessionId = sid
+        } else {
+            ChrootSessionManager.closeSessionById(sid)
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -281,7 +294,7 @@ fun TerminalScreen(
                                     showTabGrid = false
                                 },
                                 onClose = {
-                                    ChrootSessionManager.closeSessionById(sess.sessionId)
+                                    requestCloseSession(sess.sessionId)
                                 }
                             )
                         }
@@ -568,7 +581,7 @@ fun TerminalScreen(
                         showTabGrid = false
                     },
                     onCloseSession = { sid ->
-                        ChrootSessionManager.closeSessionById(sid)
+                        requestCloseSession(sid)
                     },
                     onNewTab = { openNewTab() },
                     modifier = Modifier
@@ -614,7 +627,9 @@ fun TerminalScreen(
                                 post {
                                     syncTerminalSize()
                                     requestFocus()
-                                    showKeyboard()
+                                    if (autoShowKeyboard) {
+                                        showKeyboard()
+                                    }
                                 }
                             }
                         },
@@ -698,14 +713,16 @@ fun TerminalScreen(
                 }
 
                 // Authentic Termux 7x2 Extra Keys Bar
-                TermuxExtraKeysBar(
-                    session = activeSession,
-                    ctrlActive = ctrlSticky,
-                    altActive = altSticky,
-                    hapticEnabled = hapticEnabled,
-                    onToggleCtrl = { ctrlSticky = !ctrlSticky },
-                    onToggleAlt = { altSticky = !altSticky }
-                )
+                if (showExtraKeys) {
+                    TermuxExtraKeysBar(
+                        session = activeSession,
+                        ctrlActive = ctrlSticky,
+                        altActive = altSticky,
+                        hapticEnabled = hapticEnabled,
+                        onToggleCtrl = { ctrlSticky = !ctrlSticky },
+                        onToggleAlt = { altSticky = !altSticky }
+                    )
+                }
             } else {
                 Box(
                     modifier = Modifier
@@ -947,6 +964,38 @@ fun TerminalScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddSnippetDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Confirm Close Running Tab Dialog
+    val closeSid = pendingCloseSessionId
+    if (closeSid != null) {
+        val targetSess = sessions.firstOrNull { it.sessionId == closeSid }
+        AlertDialog(
+            onDismissRequest = { pendingCloseSessionId = null },
+            title = { Text("Close Active Tab?") },
+            text = {
+                Text(
+                    "Terminate running session ${targetSess?.distro?.name ?: ""} #${targetSess?.sessionIndex ?: ""}?",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingCloseSessionId = null
+                        ChrootSessionManager.closeSessionById(closeSid)
+                    }
+                ) {
+                    Text("Close Tab")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCloseSessionId = null }) {
                     Text("Cancel")
                 }
             }
