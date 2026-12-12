@@ -11,6 +11,7 @@ Root-powered Linux `chroot` manager, multi-tab native PTY terminal, and built-in
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=262626)](#requirements)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-0EA5E9?style=for-the-badge&labelColor=262626)](#requirements)
 [![Root](https://img.shields.io/badge/Root-Magisk%20%7C%20KernelSU%20%7C%20APatch-EF4444?style=for-the-badge&labelColor=262626)](#requirements)
+[![License](https://img.shields.io/badge/License-MIT-F59E0B?style=for-the-badge&labelColor=262626)](LICENSE)
 
 [Download](https://github.com/DX4GREY/chlinux/releases/latest) · [Screenshots](#screenshots) · [Features](#features) · [Requirements](#requirements) · [Build](#build)
 
@@ -77,4 +78,4 @@ sed -i '/aapt2override/d;/aapt2FromMavenOverride/d' gradle.properties
 
 ---
 
-Created by **[Dx4Grey](https://github.com/DX4GREY)**.
+Created by **[Dx4Grey](https://github.com/DX4GREY)** · Licensed under the [MIT License](LICENSE).
