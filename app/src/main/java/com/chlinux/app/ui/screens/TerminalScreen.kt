@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -82,6 +83,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -107,6 +109,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.chlinux.app.MainActivity
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.root.RootManager
@@ -118,6 +121,7 @@ import com.chlinux.app.terminal.PtySession
 import com.chlinux.app.terminal.TerminalCanvasView
 import com.chlinux.app.terminal.TerminalColors
 import com.chlinux.app.terminal.TerminalPrefs
+import com.chlinux.app.terminal.VolumeKeyAction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -222,6 +226,38 @@ fun TerminalScreen(
         fontSizeSp = clamped
         TerminalPrefs.saveFontSizeSp(context, clamped)
         terminalViewRef?.setFontSizeSp(clamped, notifyListener = false)
+    }
+
+    // Intercept hardware Volume keys reliably at the Activity level when Volume Keys Action is enabled
+    val hostActivity = remember(context) { context as? MainActivity }
+    DisposableEffect(hostActivity, volumeKeyAction, hapticEnabled) {
+        if (hostActivity != null && volumeKeyAction != VolumeKeyAction.SYSTEM) {
+            hostActivity.volumeKeyInterceptor = { keyCode, isDown ->
+                if (isDown) {
+                    when (volumeKeyAction) {
+                        VolumeKeyAction.ZOOM -> {
+                            val step = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1f else -1f
+                            applyAndSaveZoom(fontSizeSp + step)
+                        }
+                        VolumeKeyAction.MODIFIERS -> {
+                            if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) {
+                                ctrlSticky = !ctrlSticky
+                            } else {
+                                altSticky = !altSticky
+                            }
+                            if (hapticEnabled) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                        }
+                        VolumeKeyAction.SYSTEM -> Unit
+                    }
+                }
+                true
+            }
+        }
+        onDispose {
+            hostActivity?.volumeKeyInterceptor = null
+        }
     }
 
     // Ensure an active session exists when entering TerminalScreen

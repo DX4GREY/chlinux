@@ -453,7 +453,7 @@ fun HomeScreen(
                                 }
                             } else null,
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
+                            shape = MaterialTheme.shapes.medium,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -797,8 +797,7 @@ private fun HostResourceMonitorCard(
 ) {
     val cs = MaterialTheme.colorScheme
     ChLinuxCard(
-        modifier = Modifier.fillMaxWidth(),
-        containerColor = cs.surfaceContainerLow
+        modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1002,8 +1001,7 @@ private fun SummaryStatCard(
 ) {
     val cs = MaterialTheme.colorScheme
     ChLinuxCard(
-        modifier = modifier,
-        containerColor = cs.surfaceContainerLow
+        modifier = modifier
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Icon(

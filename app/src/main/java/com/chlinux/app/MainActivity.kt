@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -107,6 +108,23 @@ class MainActivity : ComponentActivity() {
 
     private val pendingOpenTerminal = MutableStateFlow<PendingTerminalTarget?>(null)
     private val pendingShare = MutableStateFlow<PendingSharePayload?>(null)
+
+    var volumeKeyInterceptor: ((keyCode: Int, isDown: Boolean) -> Boolean)? = null
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            val interceptor = volumeKeyInterceptor
+            if (interceptor != null) {
+                if (event.action == KeyEvent.ACTION_DOWN && interceptor(event.keyCode, true)) {
+                    return true
+                }
+                if (event.action == KeyEvent.ACTION_UP && interceptor(event.keyCode, false)) {
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     private val requestNotifPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()

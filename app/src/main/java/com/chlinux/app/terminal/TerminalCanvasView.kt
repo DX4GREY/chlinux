@@ -241,7 +241,7 @@ class TerminalCanvasView(context: Context) : View(context) {
     init {
         isFocusable = true
         isFocusableInTouchMode = true
-        setBackgroundColor(TerminalColors.DEFAULT_BG)
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
         updateMetrics()
     }
 

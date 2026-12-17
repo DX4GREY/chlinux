@@ -51,11 +51,10 @@ fun ChLinuxCard(
             ElevatedCard(
                 modifier = modifier,
                 shape = shape,
-                colors = if (containerColor != null) {
-                    CardDefaults.elevatedCardColors(containerColor = containerColor)
-                } else {
-                    CardDefaults.elevatedCardColors()
-                },
+                elevation = CardDefaults.elevatedCardElevation(defaultElevation = 3.dp),
+                colors = CardDefaults.elevatedCardColors(
+                    containerColor = containerColor ?: cs.surfaceContainerLow
+                ),
                 content = content
             )
         }
@@ -65,7 +64,7 @@ fun ChLinuxCard(
                 modifier = modifier,
                 shape = shape,
                 colors = CardDefaults.cardColors(
-                    containerColor = containerColor ?: cs.surfaceContainerHigh
+                    containerColor = containerColor ?: cs.surfaceContainerHighest
                 ),
                 content = content
             )
@@ -75,9 +74,9 @@ fun ChLinuxCard(
             OutlinedCard(
                 modifier = modifier,
                 shape = shape,
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.85f)),
+                border = BorderStroke(1.2.dp, cs.outline.copy(alpha = 0.7f)),
                 colors = CardDefaults.outlinedCardColors(
-                    containerColor = containerColor ?: cs.surfaceContainerLowest
+                    containerColor = containerColor ?: cs.surface
                 ),
                 content = content
             )

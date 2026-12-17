@@ -48,10 +48,10 @@ enum class UiCornerStyle(
     val mediumDp: Int,
     val largeDp: Int
 ) {
-    SHARP("sharp", "Sharp", 4, 6, 8),
+    SHARP("sharp", "Sharp", 2, 4, 6),
     BALANCED("balanced", "Balanced", 8, 12, 16),
-    ROUNDED("rounded", "Rounded", 12, 18, 24),
-    PILL("pill", "Extra Soft", 16, 22, 28);
+    ROUNDED("rounded", "Rounded", 14, 20, 26),
+    PILL("pill", "Extra Soft", 20, 26, 32);
 
     companion object {
         fun fromKey(key: String?): UiCornerStyle =

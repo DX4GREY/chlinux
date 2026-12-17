@@ -529,9 +529,10 @@ fun SettingsScreen(
                         Slider(
                             value = uiFontScale,
                             onValueChange = { raw ->
-                                val snapped = (raw * 20f).roundToInt() / 20f
-                                uiFontScale = snapped
-                                TerminalPrefs.saveUiFontScale(context, snapped)
+                                uiFontScale = (raw * 20f).roundToInt() / 20f
+                            },
+                            onValueChangeFinished = {
+                                TerminalPrefs.saveUiFontScale(context, uiFontScale)
                             },
                             valueRange = TerminalPrefs.MIN_UI_FONT_SCALE..TerminalPrefs.MAX_UI_FONT_SCALE
                         )
@@ -549,7 +550,7 @@ fun SettingsScreen(
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Default Start Tab",
+                            text = "Default Start Tab (On App Launch)",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium
                         )
@@ -1222,6 +1223,31 @@ fun SettingsScreen(
                                     label = { Text(label) }
                                 )
                             }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val count = withContext(Dispatchers.IO) {
+                                        val all = ChrootManager.loadInstalledDistros()
+                                        all.forEach { d ->
+                                            ChrootManager.updateVncConfig(
+                                                d,
+                                                d.vncConfig.copy(resolution = vncDefaultResolution),
+                                                applyFilesNow = false
+                                            )
+                                        }
+                                        all.size
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (count > 0) "Applied $vncDefaultResolution to $count distro(s)" else "No installed distros",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Apply Resolution to Installed Distros")
                         }
                     }
 
