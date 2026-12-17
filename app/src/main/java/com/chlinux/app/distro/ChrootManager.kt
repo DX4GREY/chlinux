@@ -631,7 +631,7 @@ CHLINUX_META_EOF
             for (cm in distro.customMounts) {
                 appendLine(customMountSnippet(root, cm))
             }
-            // Repair broken or empty /etc/resolv.conf (common on systemd-resolved distros like Armbian/Ubuntu)
+            // Repair broken or empty /etc/resolv.conf and systemd-resolved nsswitch blocker
             appendLine(
                 """
                 if [ -d ${sq("$root/etc")} ]; then
@@ -641,6 +641,9 @@ CHLINUX_META_EOF
 $defaultDnsLines
 CHLINUX_DNS_EOF
                         chmod 644 ${sq("$root/etc/resolv.conf")}
+                    fi
+                    if [ -f ${sq("$root/etc/nsswitch.conf")} ] && grep -q 'resolve \[!UNAVAIL=return\]' ${sq("$root/etc/nsswitch.conf")} 2>/dev/null; then
+                        sed -i 's/resolve \[!UNAVAIL=return\]//g' ${sq("$root/etc/nsswitch.conf")} 2>/dev/null || true
                     fi
                 fi
                 """.trimIndent()
@@ -777,8 +780,6 @@ CHLINUX_DNS_EOF
                 fi
             done
             echo "SHELL=${'$'}SHELL_FOUND"
-            DNS="$(grep -E '^\s*nameserver\s+' ${sq("$root/etc/resolv.conf")} 2>/dev/null | awk '{print $2}' | tr '\n' ',' | sed 's/,$//')"
-            echo "DNS=${'$'}DNS"
             USERS="root"
             if [ -f ${sq("$root/etc/passwd")} ]; then
                 EXTRA_U="$(awk -F: '$3 >= 1000 && $3 < 65000 {print $1}' ${sq("$root/etc/passwd")} 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
@@ -835,6 +836,9 @@ CHLINUX_DNS_EOF
             echo "__PORTS_START__"
             ss -tlnp 2>/dev/null || netstat -tlnp 2>/dev/null || true
             echo "__PORTS_END__"
+            echo "__RESOLV_START__"
+            cat ${sq("$root/etc/resolv.conf")} 2>/dev/null || true
+            echo "__RESOLV_END__"
         """.trimIndent()
 
         val res = RootManager.execFast(script)
@@ -843,6 +847,7 @@ CHLINUX_DNS_EOF
         val mountsRaw = extractSection(out, "__MOUNTS_START__", "__MOUNTS_END__")
         val pidsRaw = extractSection(out, "__PIDS_START__", "__PIDS_END__")
         val portsRaw = extractSection(out, "__PORTS_START__", "__PORTS_END__")
+        val resolvRaw = extractSection(out, "__RESOLV_START__", "__RESOLV_END__")
         val headerPart = out.substringBefore("__MOUNTS_START__")
 
         val map = mutableMapOf<String, String>()
@@ -862,10 +867,19 @@ CHLINUX_DNS_EOF
         val exists = map["EXISTS"] == "1"
         val osPretty = map["OS_PRETTY"].orEmpty().ifBlank { "${distro.name} (${distro.version})" }
         val detectedShell = map["SHELL"].orEmpty().ifBlank { distro.defaultShell }
-        val dnsList = map["DNS"].orEmpty()
-            .split(',')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
+        val dnsList = resolvRaw.lineSequence()
+            .map { it.substringBefore('#').trim() }
+            .filter { it.isNotEmpty() }
+            .mapNotNull { line ->
+                val parts = line.split(Regex("\\s+"))
+                if (parts.size >= 2 && parts[0].equals("nameserver", ignoreCase = true)) {
+                    parts[1].trim().takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+            }
+            .distinct()
+            .toList()
         val usersList = map["USERS"].orEmpty()
             .split(',')
             .map { it.trim() }
@@ -987,19 +1001,35 @@ CHLINUX_DNS_EOF
         withContext(Dispatchers.IO) {
             val root = distro.rootfsPath.trimEnd('/')
             val resolv = "$root/etc/resolv.conf"
-            val content = nameservers
+            val cleaned = nameservers
+                .flatMap { it.split(',', ' ', '\n', '\t') }
                 .map { it.trim() }
                 .filter { it.isNotBlank() }
+                .distinct()
+            val content = cleaned
                 .joinToString("\n") { "nameserver $it" }
                 .ifBlank { "nameserver 8.8.8.8\nnameserver 1.1.1.1" }
 
             val cmd = """
                 mkdir -p ${sq("$root/etc")}
-                rm -f ${sq(resolv)}
-                cat <<'EOF' > ${sq(resolv)}
+                if [ -L ${sq(resolv)} ] || [ -e ${sq(resolv)} ]; then
+                    rm -f ${sq(resolv)}
+                fi
+                cat <<'CHLINUX_DNS_EOF' > ${sq(resolv)}
 $content
-EOF
+CHLINUX_DNS_EOF
                 chmod 644 ${sq(resolv)}
+                if [ -f ${sq("$root/etc/nsswitch.conf")} ] && grep -q 'resolve \[!UNAVAIL=return\]' ${sq("$root/etc/nsswitch.conf")} 2>/dev/null; then
+                    sed -i 's/resolve \[!UNAVAIL=return\]//g' ${sq("$root/etc/nsswitch.conf")} 2>/dev/null || true
+                fi
+                if [ -f ${sq("$root/etc/group")} ]; then
+                    grep -q '^aid_inet:' ${sq("$root/etc/group")} || echo 'aid_inet:x:3003:root' >> ${sq("$root/etc/group")}
+                    grep -q '^aid_net_raw:' ${sq("$root/etc/group")} || echo 'aid_net_raw:x:3004:root' >> ${sq("$root/etc/group")}
+                fi
+                if [ -d ${sq("$root/etc/apt/apt.conf.d")} ]; then
+                    echo 'APT::Sandbox::User "root";' > ${sq("$root/etc/apt/apt.conf.d/99chlinux")}
+                fi
+                test -s ${sq(resolv)}
             """.trimIndent()
             RootManager.execFast(cmd).isSuccess
         }

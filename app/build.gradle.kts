@@ -47,8 +47,8 @@ android {
         applicationId = "com.chlinux.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "2.4.1"
+        versionCode = 10
+        versionName = "2.4.2"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

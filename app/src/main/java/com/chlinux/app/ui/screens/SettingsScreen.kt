@@ -1323,6 +1323,33 @@ fun SettingsScreen(
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
                             modifier = Modifier.fillMaxWidth()
                         )
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    val servers = defaultDnsInput
+                                        .split(',', ' ', '\n', '\t')
+                                        .map { it.trim() }
+                                        .filter { it.isNotBlank() }
+                                        .distinct()
+                                    val count = withContext(Dispatchers.IO) {
+                                        val all = ChrootManager.loadInstalledDistros()
+                                        var updatedCount = 0
+                                        all.forEach { d ->
+                                            if (ChrootManager.updateDns(d, servers)) updatedCount++
+                                        }
+                                        updatedCount
+                                    }
+                                    Toast.makeText(
+                                        context,
+                                        if (count > 0) "Applied DNS to $count distro(s)" else "No installed distros",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Apply DNS to Installed Distros")
+                        }
                     }
 
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))

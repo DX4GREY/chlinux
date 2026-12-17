@@ -1662,25 +1662,51 @@ fun DistroDetailScreen(
             onDismissRequest = { showDnsDialog = false },
             title = { Text("Configure DNS") },
             text = {
-                OutlinedTextField(
-                    value = dnsInput,
-                    onValueChange = { dnsInput = it },
-                    label = { Text("Nameservers (comma-separated)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(
+                            "Cloudflare" to "1.1.1.1, 1.0.0.1",
+                            "Google" to "8.8.8.8, 8.8.4.4",
+                            "AdGuard" to "94.140.14.14, 94.140.15.15",
+                            "Quad9" to "9.9.9.9, 149.112.112.112"
+                        ).forEach { (label, preset) ->
+                            FilterChip(
+                                selected = dnsInput.trim() == preset,
+                                onClick = { dnsInput = preset },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                    OutlinedTextField(
+                        value = dnsInput,
+                        onValueChange = { dnsInput = it },
+                        label = { Text("Nameservers (comma or space separated)") },
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showDnsDialog = false
-                        val list = dnsInput.split(',').map { it.trim() }.filter { it.isNotBlank() }
+                        val list = dnsInput
+                            .split(',', ' ', '\n', '\t')
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinct()
                         scope.launch {
                             isBusy = true
                             busyMessage = "Updating DNS configuration..."
                             val ok = ChrootManager.updateDns(currentDistro, list)
                             statusBanner = if (ok) {
-                                true to "DNS updated (${list.joinToString(", ")})"
+                                true to "DNS updated (${list.ifEmpty { listOf("8.8.8.8", "1.1.1.1") }.joinToString(", ")})"
                             } else {
                                 false to "Failed to update /etc/resolv.conf"
                             }
