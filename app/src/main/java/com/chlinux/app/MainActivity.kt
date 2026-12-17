@@ -688,6 +688,15 @@ private fun ChLinuxApp(
                         }
                         route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
                     },
+                    onRunCommandInTerminal = { targetDistro, cmd ->
+                        val session = ChrootSessionManager.createNewSession(targetDistro)
+                        session.start()
+                        route = AppRoute.Terminal(targetDistro, sessionId = session.sessionId)
+                        scope.launch {
+                            delay(700L)
+                            session.writeText("$cmd\r")
+                        }
+                    },
                     onDistroUpdated = { updated ->
                         route = AppRoute.DistroDetail(updated)
                     },
@@ -704,6 +713,7 @@ private fun ChLinuxApp(
                 TerminalScreen(
                     distro = current.distro,
                     initialSessionId = current.sessionId,
+                    availableDistros = distroOverviews.map { it.distro },
                     onBack = {
                         if (current.distro.isHostShell) {
                             route = AppRoute.Home

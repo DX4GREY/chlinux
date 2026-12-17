@@ -42,6 +42,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -125,6 +126,9 @@ fun SettingsScreen(
     var autoCheckUpdates by remember { mutableStateOf(TerminalPrefs.getAutoCheckUpdates(context)) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var isInstallingUpdate by remember { mutableStateOf(false) }
+    var installUpdateStage by remember { mutableStateOf("") }
+    var installUpdateProgress by remember { mutableStateOf<Float?>(null) }
 
     val installedVersion = remember(context) {
         AppUpdateChecker.getInstalledVersionName(context)
@@ -718,19 +722,59 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.SemiBold,
                                         color = cs.onPrimaryContainer
                                     )
-                                    Button(
-                                        onClick = {
-                                            openExternalUrl(context, st.info.apkDownloadUrl ?: st.info.releaseUrl)
-                                        },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Text("Download ${st.info.latestTag}")
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp)
+                                    if (isInstallingUpdate) {
+                                        Text(
+                                            text = installUpdateStage.ifBlank { "Updating..." },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = cs.onPrimaryContainer
                                         )
+                                        if (installUpdateProgress != null) {
+                                            LinearProgressIndicator(
+                                                progress = { installUpdateProgress!! },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                        } else {
+                                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Button(
+                                                onClick = {
+                                                    if (st.info.apkDownloadUrl != null) {
+                                                        isInstallingUpdate = true
+                                                        scope.launch {
+                                                            val (ok, msg) = AppUpdateChecker.downloadAndInstallUpdate(
+                                                                context = context,
+                                                                info = st.info
+                                                            ) { stage, frac ->
+                                                                installUpdateStage = stage
+                                                                installUpdateProgress = frac
+                                                            }
+                                                            isInstallingUpdate = false
+                                                            Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                                        }
+                                                    } else {
+                                                        openExternalUrl(context, st.info.releaseUrl)
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Text(if (st.info.apkDownloadUrl != null) "Install ${st.info.latestTag}" else "Open GitHub")
+                                            }
+                                            OutlinedButton(
+                                                onClick = { openExternalUrl(context, st.info.releaseUrl) }
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                                    contentDescription = "Open GitHub Release",
+                                                    modifier = Modifier.size(16.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }

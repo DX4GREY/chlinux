@@ -117,7 +117,8 @@ object ChrootManager {
                         startupScript = obj.optString("startupScript", ""),
                         autoRunStartupOnMount = obj.optBoolean("autoRunStartupOnMount", false),
                         autoMountOnBoot = obj.optBoolean("autoMountOnBoot", false),
-                        vncConfig = vncConfig
+                        vncConfig = vncConfig,
+                        sshPort = obj.optInt("sshPort", 2222).coerceIn(1, 65535)
                     )
                 )
             }
@@ -179,6 +180,7 @@ object ChrootManager {
                 put("autoRunStartupOnMount", d.autoRunStartupOnMount)
                 put("autoMountOnBoot", d.autoMountOnBoot)
                 put("vncConfig", vncObj)
+                put("sshPort", d.sshPort)
             }
             arr.put(obj)
         }
@@ -615,6 +617,13 @@ CHLINUX_META_EOF
      */
     suspend fun mountAll(distro: InstalledDistro): Pair<Boolean, String> = withContext(Dispatchers.IO) {
         val root = distro.rootfsPath.trimEnd('/')
+        val defaultDnsLines = TerminalPrefs.cachedDefaultDns
+            .split(',', ' ', '\n')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .joinToString("\n") { "nameserver $it" }
+            .ifBlank { "nameserver 8.8.8.8\nnameserver 1.1.1.1" }
+
         val script = buildString {
             for (part in MountPartition.mountOrder) {
                 appendLine(mountSnippetFor(root, part))
@@ -622,6 +631,20 @@ CHLINUX_META_EOF
             for (cm in distro.customMounts) {
                 appendLine(customMountSnippet(root, cm))
             }
+            // Repair broken or empty /etc/resolv.conf (common on systemd-resolved distros like Armbian/Ubuntu)
+            appendLine(
+                """
+                if [ -d ${sq("$root/etc")} ]; then
+                    if [ ! -e ${sq("$root/etc/resolv.conf")} ] || [ ! -s ${sq("$root/etc/resolv.conf")} ]; then
+                        rm -f ${sq("$root/etc/resolv.conf")}
+                        cat <<'CHLINUX_DNS_EOF' > ${sq("$root/etc/resolv.conf")}
+$defaultDnsLines
+CHLINUX_DNS_EOF
+                        chmod 644 ${sq("$root/etc/resolv.conf")}
+                    fi
+                fi
+                """.trimIndent()
+            )
             appendLine("echo '__MOUNTS_START__'")
             appendLine("cat /proc/mounts 2>/dev/null")
             appendLine("echo '__MOUNTS_END__'")
@@ -783,6 +806,26 @@ CHLINUX_META_EOF
                 VNC_LISTENING=1
             fi
             echo "VNC_LISTENING=${'$'}VNC_LISTENING"
+            SSH_BIN=0
+            for sb in /usr/sbin/sshd /usr/bin/sshd /sbin/sshd /usr/local/sbin/sshd; do
+                if [ -x ${sq(root)}"${'$'}sb" ]; then SSH_BIN=1; break; fi
+            done
+            echo "SSH_BIN=${'$'}SSH_BIN"
+            SSH_PORT_HEX="$(printf '%04X' ${distro.sshPort})"
+            SSH_LISTENING=0
+            if grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:${'$'}SSH_PORT_HEX[[:space:]]+[0-9A-F]+:[0-9A-F]+[[:space:]]+0A[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+                SSH_LISTENING=1
+            fi
+            echo "SSH_LISTENING=${'$'}SSH_LISTENING"
+            PKG_MGR="unknown"
+            if [ -x ${sq("$root/usr/bin/apt-get")} ]; then PKG_MGR="apt"
+            elif [ -x ${sq("$root/sbin/apk")} ] || [ -x ${sq("$root/usr/bin/apk")} ]; then PKG_MGR="apk"
+            elif [ -x ${sq("$root/usr/bin/pacman")} ]; then PKG_MGR="pacman"
+            elif [ -x ${sq("$root/usr/bin/xbps-install")} ]; then PKG_MGR="xbps"
+            elif [ -x ${sq("$root/usr/bin/dnf")} ]; then PKG_MGR="dnf"
+            elif [ -x ${sq("$root/usr/bin/zypper")} ]; then PKG_MGR="zypper"
+            fi
+            echo "PKG_MGR=${'$'}PKG_MGR"
             echo "__MOUNTS_START__"
             cat /proc/mounts 2>/dev/null
             echo "__MOUNTS_END__"
@@ -852,9 +895,21 @@ CHLINUX_META_EOF
             listeningPorts.any { it.port == vncPort } ||
             (map["VNC_LOCK"] == "1" && pids.isNotEmpty() && listeningPorts.any { it.port in 5900..5999 })
 
+        val sshInstalled = map["SSH_BIN"] == "1"
+        val sshRunning = map["SSH_LISTENING"] == "1" || listeningPorts.any { it.port == distro.sshPort }
+        val detectedPm = map["PKG_MGR"].orEmpty().ifBlank { distro.packageManager }
+        val effectiveDistro = if (
+            distro.packageManager.equals("unknown", ignoreCase = true) &&
+            detectedPm != "unknown"
+        ) {
+            updateDistroRecord(distro.copy(packageManager = detectedPm))
+        } else {
+            distro
+        }
+
         val cachedBytes = sizeCacheBytes[root]
         DistroDetails(
-            distro = distro,
+            distro = effectiveDistro,
             mounts = mounts,
             customMounts = customMountStatuses,
             rootfsSizeBytes = cachedBytes ?: 0L,
@@ -872,6 +927,9 @@ CHLINUX_META_EOF
             listeningPorts = listeningPorts,
             vncRunning = vncRunning,
             vncInstalled = vncInstalled,
+            sshRunning = sshRunning,
+            sshInstalled = sshInstalled,
+            detectedPackageManager = detectedPm,
             rootfsExists = exists
         )
     }
@@ -1022,6 +1080,185 @@ EOF
     ): InstalledDistro {
         return updateDistroRecord(distro.copy(autoMountOnBoot = enabled))
     }
+
+    suspend fun updateSshPort(
+        distro: InstalledDistro,
+        port: Int
+    ): InstalledDistro {
+        return updateDistroRecord(distro.copy(sshPort = port.coerceIn(1, 65535)))
+    }
+
+    suspend fun prepareSshInstallScript(distro: InstalledDistro): String = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val scriptPath = "$root/tmp/chlinux-ssh-setup.sh"
+        val port = distro.sshPort.coerceIn(1, 65535)
+        val script = """
+            #!/bin/sh
+            set -e
+            export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+            export DEBIAN_FRONTEND=noninteractive
+            echo "================================================"
+            echo "  ChLinux OpenSSH Server Setup (Port $port)"
+            echo "================================================"
+            if command -v apt-get >/dev/null 2>&1; then
+                apt-get update
+                apt-get install -y --no-install-recommends openssh-server || apt-get install -y openssh-server
+            elif command -v apk >/dev/null 2>&1; then
+                apk update
+                apk add --no-cache openssh
+            elif command -v pacman >/dev/null 2>&1; then
+                pacman -Sy --noconfirm openssh
+            elif command -v xbps-install >/dev/null 2>&1; then
+                xbps-install -Syu openssh
+            else
+                echo "Unsupported package manager. Install openssh-server manually."
+                exit 1
+            fi
+            mkdir -p /run/sshd /etc/ssh
+            ssh-keygen -A 2>/dev/null || true
+            echo ""
+            echo "================================================"
+            echo "  OpenSSH installed! Set a password ('passwd'),"
+            echo "  then return to Distro Detail and tap Start SSH."
+            echo "================================================"
+        """.trimIndent() + "\n"
+        RootManager.execFast(
+            """
+            mkdir -p ${sq("$root/tmp")}
+            cat <<'CHLINUX_SSH_SETUP_EOF' > ${sq(scriptPath)}
+$script
+CHLINUX_SSH_SETUP_EOF
+            chmod 755 ${sq(scriptPath)}
+            """.trimIndent()
+        )
+        "/bin/sh /tmp/chlinux-ssh-setup.sh"
+    }
+
+    suspend fun controlSshServer(
+        distro: InstalledDistro,
+        start: Boolean
+    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+        val root = distro.rootfsPath.trimEnd('/')
+        val chrootBin = RootManager.cachedChrootBinary
+        val port = distro.sshPort.coerceIn(1, 65535)
+        val portHex = String.format(Locale.US, "%04X", port)
+
+        val inner = if (start) {
+            """
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            export HOME="/root"
+            export USER="root"
+            export TMPDIR="/tmp"
+
+            is_ssh_open() {
+                grep -qiE "^[[:space:]]*[0-9]+:[[:space:]]+[0-9A-F]+:$portHex[[:space:]]+[0-9A-F]+:[0-9A-F]+[[:space:]]+0A[[:space:]]" /proc/net/tcp /proc/net/tcp6 2>/dev/null
+            }
+
+            if is_ssh_open; then
+                echo "SSH is already listening on port $port"
+                exit 0
+            fi
+
+            SSHD_BIN=""
+            for b in /usr/sbin/sshd /usr/bin/sshd /sbin/sshd /usr/local/sbin/sshd; do
+                if [ -x "${'$'}b" ]; then SSHD_BIN="${'$'}b"; break; fi
+            done
+            if [ -z "${'$'}SSHD_BIN" ]; then
+                echo "OpenSSH server not installed. Tap 'Install SSH' first."
+                exit 127
+            fi
+
+            mkdir -p /run/sshd /var/run/sshd /etc/ssh
+            chmod 755 /run/sshd 2>/dev/null || true
+            ssh-keygen -A >/dev/null 2>&1 || true
+
+            if [ -d /etc/ssh/sshd_config.d ]; then
+                cat <<'CHLINUX_SSHD_EOF' > /etc/ssh/sshd_config.d/99-chlinux.conf
+Port $port
+PermitRootLogin yes
+PasswordAuthentication yes
+UsePAM no
+CHLINUX_SSHD_EOF
+            fi
+
+            if command -v setsid >/dev/null 2>&1; then
+                setsid "${'$'}SSHD_BIN" -p $port -o PermitRootLogin=yes -o PasswordAuthentication=yes -o UsePAM=no >/tmp/chlinux-sshd.log 2>&1 </dev/null &
+            else
+                nohup "${'$'}SSHD_BIN" -p $port -o PermitRootLogin=yes -o PasswordAuthentication=yes -o UsePAM=no >/tmp/chlinux-sshd.log 2>&1 </dev/null &
+            fi
+
+            STARTED=0
+            for i in 1 2 3 4 5 6; do
+                if is_ssh_open; then STARTED=1; break; fi
+                sleep 0.4
+            done
+
+            if [ "${'$'}STARTED" -ne 1 ]; then
+                echo "SSH server failed to start on port $port:"
+                tail -n 8 /tmp/chlinux-sshd.log 2>/dev/null || true
+                exit 1
+            fi
+            echo "SSH listening on port $port"
+            """.trimIndent()
+        } else {
+            """
+            export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+            pkill -f "[s]shd.*-p $port" 2>/dev/null || pkill -x sshd 2>/dev/null || true
+            echo "SSH server stopped"
+            """.trimIndent()
+        }
+
+        val res = RootManager.exec(
+            "$chrootBin ${sq(root)} /bin/sh -c ${sq(inner)}",
+            timeoutMs = 15_000L
+        )
+        val out = res.combinedOutput.take(240)
+        if (res.isSuccess) {
+            true to (if (start) "SSH server started on port $port" else "SSH server stopped")
+        } else {
+            false to out.ifBlank { "SSH command failed (exit ${res.exitCode})" }
+        }
+    }
+
+    suspend fun cleanDistroCache(distro: InstalledDistro): Pair<Boolean, String> =
+        withContext(Dispatchers.IO) {
+            val root = distro.rootfsPath.trimEnd('/')
+            val beforeBytes = computeDistroSizeBytes(root, forceRefresh = true)
+            val chrootBin = RootManager.cachedChrootBinary
+
+            val innerClean = """
+                export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                if command -v apt-get >/dev/null 2>&1; then
+                    apt-get clean 2>/dev/null || true
+                    rm -rf /var/cache/apt/archives/*.deb /var/cache/apt/archives/partial/* /var/lib/apt/lists/* 2>/dev/null || true
+                fi
+                if command -v apk >/dev/null 2>&1; then
+                    apk cache clean 2>/dev/null || true
+                    rm -rf /var/cache/apk/* 2>/dev/null || true
+                fi
+                if command -v pacman >/dev/null 2>&1; then
+                    rm -rf /var/cache/pacman/pkg/* 2>/dev/null || true
+                fi
+                if command -v xbps-remove >/dev/null 2>&1; then
+                    xbps-remove -O 2>/dev/null || true
+                    rm -rf /var/cache/xbps/* 2>/dev/null || true
+                fi
+                if command -v dnf >/dev/null 2>&1; then
+                    dnf clean all 2>/dev/null || true
+                fi
+                rm -rf /var/log/*.gz /var/log/*.old /root/.cache/* 2>/dev/null || true
+            """.trimIndent()
+
+            RootManager.exec("$chrootBin ${sq(root)} /bin/sh -c ${sq(innerClean)}", timeoutMs = 45_000L)
+            sizeCacheBytes.remove(root)
+            val afterBytes = computeDistroSizeBytes(root, forceRefresh = true)
+            val freed = (beforeBytes - afterBytes).coerceAtLeast(0L)
+            if (freed > 0L) {
+                true to "Cleaned package cache • Freed ${formatBytes(freed)} (now ${formatBytes(afterBytes)})"
+            } else {
+                true to "Package cache cleaned (already clean • ${formatBytes(afterBytes)})"
+            }
+        }
 
     suspend fun updateDistroIdentity(
         distro: InstalledDistro,
@@ -2281,6 +2518,15 @@ EOF
                 fi
             done
             echo "DETECTED_SHELL=${'$'}SHELL_FOUND"
+            PM_FOUND=""
+            if [ -x "${'$'}ROOT/usr/bin/apt-get" ]; then PM_FOUND="apt"
+            elif [ -x "${'$'}ROOT/sbin/apk" ] || [ -x "${'$'}ROOT/usr/bin/apk" ]; then PM_FOUND="apk"
+            elif [ -x "${'$'}ROOT/usr/bin/pacman" ]; then PM_FOUND="pacman"
+            elif [ -x "${'$'}ROOT/usr/bin/xbps-install" ]; then PM_FOUND="xbps"
+            elif [ -x "${'$'}ROOT/usr/bin/dnf" ]; then PM_FOUND="dnf"
+            elif [ -x "${'$'}ROOT/usr/bin/zypper" ]; then PM_FOUND="zypper"
+            fi
+            echo "DETECTED_PM=${'$'}PM_FOUND"
         """.trimIndent()
         val bootRes = RootManager.execFast(bootstrapScript)
         val detectedShell = bootRes.stdout.lineSequence()
@@ -2289,6 +2535,12 @@ EOF
             ?.trim()
             ?.takeIf { it.isNotBlank() }
             ?: defaultShell
+        val detectedPm = bootRes.stdout.lineSequence()
+            .firstOrNull { it.startsWith("DETECTED_PM=") }
+            ?.substringAfter("DETECTED_PM=")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+            ?: packageManager
 
         val installed = InstalledDistro(
             id = id,
@@ -2299,7 +2551,7 @@ EOF
             arch = "aarch64",
             defaultShell = detectedShell,
             defaultUser = "root",
-            packageManager = packageManager,
+            packageManager = if (packageManager.equals("unknown", ignoreCase = true)) detectedPm else packageManager,
             badgeText = badgeText,
             accentColorHex = accentColorHex,
             installedAt = System.currentTimeMillis()

@@ -3,6 +3,8 @@ package com.chlinux.app.ui.screens
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
@@ -55,10 +57,12 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.SaveAlt
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.AlertDialog
@@ -99,6 +103,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.root.RootManager
 import com.chlinux.app.service.ChrootTerminalService
@@ -129,10 +134,12 @@ private data class TermuxExtraKey(
     val onLongPress: (() -> Unit)? = null
 )
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TerminalScreen(
     distro: InstalledDistro,
     initialSessionId: String? = null,
+    availableDistros: List<InstalledDistro> = emptyList(),
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -145,6 +152,9 @@ fun TerminalScreen(
     var hasObservedNonEmptySessions by remember { mutableStateOf(sessions.isNotEmpty()) }
     var showTabGrid by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
+    var showNewTabPicker by remember { mutableStateOf(false) }
+    var detectedLinks by remember { mutableStateOf<List<String>>(emptyList()) }
+    var showLinksDialog by remember { mutableStateOf(false) }
     var isSelecting by remember { mutableStateOf(false) }
 
     var snippets by remember { mutableStateOf(TerminalPrefs.getSnippets(context)) }
@@ -227,11 +237,36 @@ fun TerminalScreen(
         }
     }
 
-    fun openNewTab() {
-        val created = ChrootSessionManager.createNewSession(activeDistro)
-        created.start()
-        activeSessionId = created.sessionId
-        showTabGrid = false
+    fun openNewTab(targetDistro: InstalledDistro = activeDistro) {
+        if (targetDistro.isHostShell) {
+            val created = ChrootSessionManager.createNewSession(targetDistro)
+            created.start()
+            activeSessionId = created.sessionId
+            showTabGrid = false
+            return
+        }
+        if (targetDistro.id == activeDistro.id) {
+            val created = ChrootSessionManager.createNewSession(targetDistro)
+            created.start()
+            activeSessionId = created.sessionId
+            showTabGrid = false
+            return
+        }
+        screenScope.launch {
+            val statuses = ChrootManager.getMountStatuses(targetDistro)
+            if (statuses.any { !it.isMounted }) {
+                Toast.makeText(context, "Mounting ${targetDistro.name}...", Toast.LENGTH_SHORT).show()
+                val (ok, msg) = ChrootManager.mountAll(targetDistro)
+                if (!ok) {
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                    return@launch
+                }
+            }
+            val created = ChrootSessionManager.createNewSession(targetDistro)
+            created.start()
+            activeSessionId = created.sessionId
+            showTabGrid = false
+        }
     }
 
     fun requestCloseSession(sid: String) {
@@ -299,17 +334,60 @@ fun TerminalScreen(
                             )
                         }
 
-                        // "+" New Tab button right beside tabs
-                        IconButton(
-                            onClick = { openNewTab() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "New Tab",
-                                tint = cs.onSurfaceVariant,
-                                modifier = Modifier.size(20.dp)
-                            )
+                        // "+" New Tab button right beside tabs (long-press to pick another distro / Host Root Shell)
+                        Box {
+                            Box(
+                                modifier = Modifier
+                                    .size(32.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .combinedClickable(
+                                        onClick = { openNewTab(activeDistro) },
+                                        onLongClick = {
+                                            if (hapticEnabled) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                            showNewTabPicker = true
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "New Tab (hold for distro picker)",
+                                    tint = cs.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            DropdownMenu(
+                                expanded = showNewTabPicker,
+                                onDismissRequest = { showNewTabPicker = false }
+                            ) {
+                                val pickerList = availableDistros.ifEmpty {
+                                    if (activeDistro.isHostShell) emptyList() else listOf(activeDistro)
+                                }
+                                pickerList.forEach { d ->
+                                    DropdownMenuItem(
+                                        text = { Text("${d.name} (${d.badgeText})") },
+                                        leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null) },
+                                        onClick = {
+                                            showNewTabPicker = false
+                                            openNewTab(d)
+                                        }
+                                    )
+                                }
+                                if (pickerList.isNotEmpty()) {
+                                    HorizontalDivider()
+                                }
+                                DropdownMenuItem(
+                                    text = { Text("Android Root Shell (SU)") },
+                                    leadingIcon = { Icon(Icons.Rounded.Terminal, contentDescription = null, tint = cs.primary) },
+                                    onClick = {
+                                        showNewTabPicker = false
+                                        openNewTab(InstalledDistro.androidHostShell())
+                                    }
+                                )
+                            }
                         }
                     }
 
@@ -399,6 +477,28 @@ fun TerminalScreen(
                                     showOverflowMenu = false
                                     showTabGrid = false
                                     showFindBar = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Open Links") },
+                                leadingIcon = { Icon(Icons.Rounded.Link, contentDescription = null) },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val fullText = terminalViewRef?.dumpFullOutputText().orEmpty()
+                                    val urlRegex = Regex("""https?://[^\s<>'"`)\]}]+""")
+                                    val urls = urlRegex.findAll(fullText)
+                                        .map { it.value.trimEnd('.', ',', ';', ':', '!', '?') }
+                                        .filter { it.length > 10 }
+                                        .toList()
+                                        .asReversed()
+                                        .distinct()
+                                        .take(25)
+                                    if (urls.isEmpty()) {
+                                        Toast.makeText(context, "No URLs found in terminal output", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        detectedLinks = urls
+                                        showLinksDialog = true
+                                    }
                                 }
                             )
                             DropdownMenuItem(
@@ -997,6 +1097,78 @@ fun TerminalScreen(
             dismissButton = {
                 TextButton(onClick = { pendingCloseSessionId = null }) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Detected Terminal URLs Dialog
+    if (showLinksDialog) {
+        AlertDialog(
+            onDismissRequest = { showLinksDialog = false },
+            title = { Text("Detected Links (${detectedLinks.size})") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 340.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    detectedLinks.forEach { url ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = cs.surfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    showLinksDialog = false
+                                    try {
+                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                    } catch (_: Throwable) {
+                                        Toast.makeText(context, "Unable to open URL", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = url,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = cs.primary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        cm.setPrimaryClip(ClipData.newPlainText("ChLinux URL", url))
+                                        Toast.makeText(context, "Copied URL", Toast.LENGTH_SHORT).show()
+                                    },
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ContentCopy,
+                                        contentDescription = "Copy URL",
+                                        tint = cs.onSurfaceVariant,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLinksDialog = false }) {
+                    Text("Close")
                 }
             }
         )

@@ -124,6 +124,7 @@ fun VncViewerScreen(
     var ctrlSticky by remember { mutableStateOf(false) }
     var altSticky by remember { mutableStateOf(false) }
     var superSticky by remember { mutableStateOf(false) }
+    var dragLockActive by remember { mutableStateOf(false) }
 
     var canvasRef by remember { mutableStateOf<VncCanvasView?>(null) }
 
@@ -239,6 +240,8 @@ fun VncViewerScreen(
                     this.client = vncClient
                     this.inputMode = inputMode
                     this.trackpadSensitivity = trackpadSensitivity
+                    this.dragLockActive = dragLockActive
+                    this.onDragLockChanged = { locked -> dragLockActive = locked }
                     this.keepScreenOn = keepScreenOn
                     this.onModifierConsumed = {
                         ctrlSticky = false
@@ -252,6 +255,7 @@ fun VncViewerScreen(
                 v.client = vncClient
                 v.inputMode = inputMode
                 v.trackpadSensitivity = trackpadSensitivity
+                v.dragLockActive = dragLockActive
                 v.keepScreenOn = keepScreenOn
                 v.ctrlSticky = ctrlSticky
                 v.altSticky = altSticky
@@ -544,6 +548,14 @@ fun VncViewerScreen(
                     VncKeyChip("ALT", active = altSticky) { altSticky = !altSticky }
                     VncKeyChip("WIN", active = superSticky) { superSticky = !superSticky }
                     VncKeyChip("R-CLICK") { canvasRef?.sendRightClick() }
+                    VncKeyChip("DRAG", active = dragLockActive) {
+                        dragLockActive = !dragLockActive
+                        Toast.makeText(
+                            context,
+                            if (dragLockActive) "Drag Lock ON (move cursor to drag)" else "Drag Lock OFF",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
                     VncKeyChip("PASTE") {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                         val clip = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()

@@ -78,6 +78,7 @@ data class InstalledDistro(
     val autoRunStartupOnMount: Boolean = false,
     val autoMountOnBoot: Boolean = false,
     val vncConfig: VncConfig = VncConfig(),
+    val sshPort: Int = 2222,
     val isHostShell: Boolean = false
 ) {
     companion object {
@@ -219,6 +220,9 @@ data class DistroDetails(
     val listeningPorts: List<ListeningPort> = emptyList(),
     val vncRunning: Boolean = false,
     val vncInstalled: Boolean = false,
+    val sshRunning: Boolean = false,
+    val sshInstalled: Boolean = false,
+    val detectedPackageManager: String = "unknown",
     val rootfsExists: Boolean
 ) {
     val mountedCount: Int get() = mounts.count { it.isMounted }

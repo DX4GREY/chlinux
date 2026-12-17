@@ -79,6 +79,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,6 +104,7 @@ import com.chlinux.app.terminal.PtySession
 import com.chlinux.app.update.AppUpdateChecker
 import com.chlinux.app.update.ReleaseUpdateInfo
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.NetworkInterface
@@ -513,11 +515,17 @@ fun HomeScreen(
         }
     }
 
-    // Automatic Update Available Dialog on Home
+    // Automatic Update Available Dialog on Home (with In-App Download & Root Install)
     if (availableUpdate != null) {
         val installedVer = remember(context) { AppUpdateChecker.getInstalledVersionName(context) }
+        val updateScope = rememberCoroutineScope()
+        var isUpdating by remember(availableUpdate) { mutableStateOf(false) }
+        var updateStage by remember(availableUpdate) { mutableStateOf("") }
+        var updateProgress by remember(availableUpdate) { mutableStateOf<Float?>(null) }
+        var updateError by remember(availableUpdate) { mutableStateOf<String?>(null) }
+
         AlertDialog(
-            onDismissRequest = onDismissUpdate,
+            onDismissRequest = { if (!isUpdating) onDismissUpdate() },
             icon = {
                 Icon(
                     imageVector = Icons.Rounded.SystemUpdate,
@@ -548,7 +556,27 @@ fun HomeScreen(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         )
                     }
-                    if (availableUpdate.releaseNotes.isNotBlank()) {
+                    if (isUpdating) {
+                        Text(
+                            text = updateStage.ifBlank { "Preparing update..." },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (updateProgress != null) {
+                            LinearProgressIndicator(
+                                progress = { updateProgress!! },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+                    } else if (updateError != null) {
+                        Text(
+                            text = updateError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = cs.error
+                        )
+                    } else if (availableUpdate.releaseNotes.isNotBlank()) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -563,7 +591,7 @@ fun HomeScreen(
                         }
                     } else {
                         Text(
-                            text = "A new version of ChLinux (${availableUpdate.latestTag}) is ready to download from GitHub Releases.",
+                            text = "A new version of ChLinux (${availableUpdate.latestTag}) is ready to install.",
                             style = MaterialTheme.typography.bodySmall,
                             color = cs.onSurfaceVariant
                         )
@@ -572,27 +600,58 @@ fun HomeScreen(
             },
             confirmButton = {
                 Button(
+                    enabled = !isUpdating,
                     onClick = {
-                        val url = availableUpdate.apkDownloadUrl ?: availableUpdate.releaseUrl
-                        onDismissUpdate()
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        } catch (_: Throwable) {
+                        if (availableUpdate.apkDownloadUrl != null) {
+                            isUpdating = true
+                            updateError = null
+                            updateScope.launch {
+                                val (ok, msg) = AppUpdateChecker.downloadAndInstallUpdate(
+                                    context = context,
+                                    info = availableUpdate
+                                ) { stage, frac ->
+                                    updateStage = stage
+                                    updateProgress = frac
+                                }
+                                isUpdating = false
+                                if (ok) {
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                    onDismissUpdate()
+                                } else {
+                                    updateError = msg
+                                }
+                            }
+                        } else {
+                            val url = availableUpdate.releaseUrl
+                            onDismissUpdate()
+                            try {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                            } catch (_: Throwable) {
+                            }
                         }
                     }
                 ) {
-                    Text("Download")
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp)
-                    )
+                    Text(if (availableUpdate.apkDownloadUrl != null) "Install Update" else "Open GitHub")
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismissUpdate) {
-                    Text("Later")
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (!isUpdating) {
+                        TextButton(
+                            onClick = {
+                                val url = availableUpdate.releaseUrl
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                                } catch (_: Throwable) {
+                                }
+                            }
+                        ) {
+                            Text("GitHub")
+                        }
+                        TextButton(onClick = onDismissUpdate) {
+                            Text("Later")
+                        }
+                    }
                 }
             }
         )

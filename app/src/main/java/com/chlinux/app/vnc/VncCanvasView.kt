@@ -38,6 +38,16 @@ class VncCanvasView(context: Context) : View(context) {
 
     var trackpadSensitivity: Float = 1.35f
 
+    var dragLockActive: Boolean = false
+        set(value) {
+            if (field != value) {
+                field = value
+                client?.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), if (value) 1 else 0)
+                invalidate()
+            }
+        }
+    var onDragLockChanged: ((Boolean) -> Unit)? = null
+
     var ctrlSticky: Boolean = false
     var altSticky: Boolean = false
     var superSticky: Boolean = false
@@ -58,6 +68,11 @@ class VncCanvasView(context: Context) : View(context) {
         strokeWidth = 2.5f
         color = 0xFF000000.toInt()
     }
+    private val dragRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+        color = 0xFF38BDF8.toInt()
+    }
     private val cursorPath = Path()
     private val drawMatrix = Matrix()
 
@@ -75,6 +90,14 @@ class VncCanvasView(context: Context) : View(context) {
     // Touch gesture tracking
     private var lastTouchX: Float = 0f
     private var lastTouchY: Float = 0f
+    private var downTouchX: Float = 0f
+    private var downTouchY: Float = 0f
+    private var downTouchTime: Long = 0L
+    private var lastTapUpTime: Long = 0L
+    private var lastTapUpX: Float = 0f
+    private var lastTapUpY: Float = 0f
+    private var isDoubleTapDragPending: Boolean = false
+    private var isTrackpadDragging: Boolean = false
     private var activePointerCount: Int = 0
     private var isDraggingDirect: Boolean = false
     private var isTwoFingerGesture: Boolean = false
@@ -116,6 +139,11 @@ class VncCanvasView(context: Context) : View(context) {
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
                 val c = client ?: return false
+                if (dragLockActive) {
+                    dragLockActive = false
+                    onDragLockChanged?.invoke(false)
+                    return true
+                }
                 if (inputMode == VncInputMode.DIRECT_TOUCH) {
                     val (fx, fy) = screenToFb(e.x, e.y)
                     cursorX = fx
@@ -127,6 +155,7 @@ class VncCanvasView(context: Context) : View(context) {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (isTrackpadDragging) return true
                 val c = client ?: return false
                 if (inputMode == VncInputMode.DIRECT_TOUCH) {
                     val (fx, fy) = screenToFb(e.x, e.y)
@@ -244,7 +273,15 @@ class VncCanvasView(context: Context) : View(context) {
                 isTwoFingerGesture = false
                 lastTouchX = event.x
                 lastTouchY = event.y
+                downTouchX = event.x
+                downTouchY = event.y
+                downTouchTime = System.currentTimeMillis()
                 isDraggingDirect = false
+                isTrackpadDragging = false
+                isDoubleTapDragPending = inputMode == VncInputMode.TRACKPAD &&
+                    (downTouchTime - lastTapUpTime) < 300L &&
+                    abs(event.x - lastTapUpX) < 48f * density &&
+                    abs(event.y - lastTapUpY) < 48f * density
             }
 
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -301,10 +338,17 @@ class VncCanvasView(context: Context) : View(context) {
                     lastTouchY = event.y
 
                     if (inputMode == VncInputMode.TRACKPAD) {
+                        if (isDoubleTapDragPending && !isTrackpadDragging) {
+                            if (abs(event.x - downTouchX) > 6f * density || abs(event.y - downTouchY) > 6f * density) {
+                                isTrackpadDragging = true
+                                c.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), 1)
+                            }
+                        }
                         val sens = (trackpadSensitivity / scale).coerceIn(0.35f, 4.0f)
                         cursorX = (cursorX + dx * sens).coerceIn(0f, (c.fbWidth - 1).toFloat())
                         cursorY = (cursorY + dy * sens).coerceIn(0f, (c.fbHeight - 1).toFloat())
-                        c.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), 0)
+                        val mask = if (isTrackpadDragging || dragLockActive) 1 else 0
+                        c.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), mask)
                         invalidate()
                     } else {
                         val (fx, fy) = screenToFb(event.x, event.y)
@@ -337,6 +381,23 @@ class VncCanvasView(context: Context) : View(context) {
                     isDraggingDirect = false
                     c.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), 0)
                 }
+                if (isTrackpadDragging) {
+                    isTrackpadDragging = false
+                    c.sendPointerEvent(cursorX.toInt(), cursorY.toInt(), 0)
+                    invalidate()
+                } else if (
+                    event.actionMasked == MotionEvent.ACTION_UP &&
+                    !isTwoFingerGesture &&
+                    inputMode == VncInputMode.TRACKPAD &&
+                    (System.currentTimeMillis() - downTouchTime) < 250L &&
+                    abs(event.x - downTouchX) < 14f * density &&
+                    abs(event.y - downTouchY) < 14f * density
+                ) {
+                    lastTapUpTime = System.currentTimeMillis()
+                    lastTapUpX = event.x
+                    lastTapUpY = event.y
+                }
+                isDoubleTapDragPending = false
                 isTwoFingerGesture = false
                 activePointerCount = 0
             }
@@ -376,6 +437,9 @@ class VncCanvasView(context: Context) : View(context) {
             if (inputMode == VncInputMode.TRACKPAD) {
                 val sx = cursorX * scale + offsetX
                 val sy = cursorY * scale + offsetY
+                if (isTrackpadDragging || dragLockActive) {
+                    canvas.drawCircle(sx, sy, 10f * density, dragRingPaint)
+                }
                 val sz = 16f * density
                 cursorPath.reset()
                 cursorPath.moveTo(sx, sy)

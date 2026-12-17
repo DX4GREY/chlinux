@@ -26,11 +26,13 @@ import androidx.compose.material.icons.automirrored.rounded.AddToHomeScreen
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FileCopy
 import androidx.compose.material.icons.rounded.FolderShared
@@ -100,6 +102,7 @@ fun DistroDetailScreen(
     distro: InstalledDistro,
     onBack: () -> Unit,
     onOpenChroot: (InstalledDistro) -> Unit,
+    onRunCommandInTerminal: (InstalledDistro, String) -> Unit,
     onDistroUpdated: (InstalledDistro) -> Unit,
     onDistroDeleted: () -> Unit
 ) {
@@ -150,9 +153,16 @@ fun DistroDetailScreen(
     var envKeyInput by remember { mutableStateOf("") }
     var envValueInput by remember { mutableStateOf("") }
 
+    var showSshPortDialog by remember { mutableStateOf(false) }
+    var sshPortInput by remember { mutableStateOf(distro.sshPort.toString()) }
+
     suspend fun reloadFast(refreshSizeAsync: Boolean = false) {
         isRefreshing = true
         val fast = ChrootManager.inspectDistroFast(currentDistro)
+        if (fast.distro != currentDistro) {
+            currentDistro = fast.distro
+            onDistroUpdated(fast.distro)
+        }
         details = fast
         isRefreshing = false
 
@@ -729,6 +739,8 @@ fun DistroDetailScreen(
                         }
 
                         val localIp = details?.localIpAddress ?: "Checking..."
+                        val sshRunning = details?.sshRunning == true
+                        val sshInstalled = details?.sshInstalled == true
                         InfoRow(
                             label = "Local IP (SSH)",
                             value = localIp,
@@ -736,7 +748,7 @@ fun DistroDetailScreen(
                                 {
                                     IconButton(
                                         onClick = {
-                                            val sshCmd = "ssh ${currentDistro.defaultUser}@$localIp"
+                                            val sshCmd = "ssh ${currentDistro.defaultUser}@$localIp -p ${currentDistro.sshPort}"
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             cm.setPrimaryClip(ClipData.newPlainText("ChLinux SSH", sshCmd))
                                             Toast.makeText(context, "Copied: $sshCmd", Toast.LENGTH_SHORT).show()
@@ -753,6 +765,135 @@ fun DistroDetailScreen(
                                 }
                             } else null
                         )
+
+                        // SSH Server Quick Manager
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "SSH Server (Port ${currentDistro.sshPort})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (sshRunning) cs.primaryContainer else cs.surfaceVariant
+                                ) {
+                                    Text(
+                                        text = if (sshRunning) "LIVE" else if (sshInstalled) "STOPPED" else "NOT INSTALLED",
+                                        color = if (sshRunning) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    sshPortInput = currentDistro.sshPort.toString()
+                                    showSshPortDialog = true
+                                },
+                                enabled = !isBusy,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Edit,
+                                    contentDescription = "Change SSH Port",
+                                    tint = cs.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (!sshInstalled) {
+                                FilledTonalButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = "Preparing OpenSSH installer..."
+                                            val statuses = ChrootManager.getMountStatuses(currentDistro)
+                                            if (statuses.any { !it.isMounted }) {
+                                                val (okM, msgM) = ChrootManager.mountAll(currentDistro)
+                                                if (!okM) {
+                                                    statusBanner = false to msgM
+                                                    isBusy = false
+                                                    busyMessage = ""
+                                                    return@launch
+                                                }
+                                            }
+                                            val cmd = ChrootManager.prepareSshInstallScript(currentDistro)
+                                            isBusy = false
+                                            busyMessage = ""
+                                            onRunCommandInTerminal(currentDistro, cmd)
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Install OpenSSH Server")
+                                }
+                            } else if (sshRunning) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = "Stopping SSH server..."
+                                            statusBanner = ChrootManager.controlSshServer(currentDistro, start = false)
+                                            reloadFast(refreshSizeAsync = false)
+                                            isBusy = false
+                                            busyMessage = ""
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.StopCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Stop SSH Server")
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        scope.launch {
+                                            isBusy = true
+                                            busyMessage = "Starting SSH on port ${currentDistro.sshPort}..."
+                                            val statuses = ChrootManager.getMountStatuses(currentDistro)
+                                            if (statuses.any { !it.isMounted }) {
+                                                val (okM, msgM) = ChrootManager.mountAll(currentDistro)
+                                                if (!okM) {
+                                                    statusBanner = false to msgM
+                                                    isBusy = false
+                                                    busyMessage = ""
+                                                    return@launch
+                                                }
+                                            }
+                                            statusBanner = ChrootManager.controlSshServer(currentDistro, start = true)
+                                            reloadFast(refreshSizeAsync = false)
+                                            isBusy = false
+                                            busyMessage = ""
+                                        }
+                                    },
+                                    enabled = !isBusy,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Start SSH Server (Port ${currentDistro.sshPort})")
+                                }
+                            }
+                        }
 
                         val ports = details?.listeningPorts.orEmpty()
                         if (ports.isNotEmpty()) {
@@ -1052,6 +1193,25 @@ fun DistroDetailScreen(
                             Icon(Icons.Rounded.FileCopy, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Clone Distro")
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    isBusy = true
+                                    busyMessage = "Cleaning package cache..."
+                                    statusBanner = ChrootManager.cleanDistroCache(currentDistro)
+                                    reloadFast(refreshSizeAsync = true)
+                                    isBusy = false
+                                    busyMessage = ""
+                                }
+                            },
+                            enabled = !isBusy && (details?.rootfsExists != false),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Clean Package Cache")
                         }
 
                         OutlinedButton(
@@ -1754,6 +1914,45 @@ fun DistroDetailScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddEnvDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Edit SSH Port Dialog
+    if (showSshPortDialog) {
+        AlertDialog(
+            onDismissRequest = { showSshPortDialog = false },
+            title = { Text("SSH Server Port") },
+            text = {
+                OutlinedTextField(
+                    value = sshPortInput,
+                    onValueChange = { sshPortInput = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("TCP Port (default 2222)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val p = (sshPortInput.toIntOrNull() ?: 2222).coerceIn(1, 65535)
+                        showSshPortDialog = false
+                        scope.launch {
+                            val updated = ChrootManager.updateSshPort(currentDistro, p)
+                            currentDistro = updated
+                            onDistroUpdated(updated)
+                            statusBanner = true to "SSH port set to $p"
+                            reloadFast(refreshSizeAsync = false)
+                        }
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSshPortDialog = false }) {
                     Text("Cancel")
                 }
             }
