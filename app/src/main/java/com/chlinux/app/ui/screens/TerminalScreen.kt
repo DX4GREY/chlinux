@@ -4,11 +4,13 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -93,8 +95,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -109,6 +113,7 @@ import com.chlinux.app.root.RootManager
 import com.chlinux.app.service.ChrootTerminalService
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.terminal.CommandSnippet
+import com.chlinux.app.terminal.ExtraKeysPreset
 import com.chlinux.app.terminal.PtySession
 import com.chlinux.app.terminal.TerminalCanvasView
 import com.chlinux.app.terminal.TerminalColors
@@ -120,6 +125,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -168,6 +174,32 @@ fun TerminalScreen(
     var altSticky by remember { mutableStateOf(false) }
     var fontSizeSp by remember { mutableFloatStateOf(TerminalPrefs.getFontSizeSp(context)) }
     val cursorStyle = remember { TerminalPrefs.getCursorStyle(context) }
+    val cursorBlink = remember { TerminalPrefs.getCursorBlink(context) }
+    val lineSpacing = remember { TerminalPrefs.getLineSpacing(context) }
+    val terminalPaddingDp = remember { TerminalPrefs.getTerminalPaddingDp(context) }
+    val extraKeysPreset = remember { TerminalPrefs.getExtraKeysPreset(context) }
+    val volumeKeyAction = remember { TerminalPrefs.getVolumeKeyAction(context) }
+    val customTypeface = remember { TerminalPrefs.loadTerminalTypeface(context) }
+    val wallpaperDim = remember { TerminalPrefs.getTerminalWallpaperDim(context) }
+    val wallpaperBitmap = remember {
+        val f = TerminalPrefs.getTerminalWallpaperFile(context)
+        if (f.exists() && f.length() > 0L) {
+            runCatching {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 1440 || bounds.outHeight / sample > 2560) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(
+                    f.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )?.asImageBitmap()
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
     val keepScreenOn = remember { TerminalPrefs.getKeepScreenOn(context) }
     val colorScheme = remember { TerminalPrefs.getColorScheme(context) }
     val hapticEnabled = remember { TerminalPrefs.getHapticEnabled(context) }
@@ -697,14 +729,39 @@ fun TerminalScreen(
                         .clipToBounds()
                         .background(Color(colorScheme.bg))
                 ) {
+                    if (wallpaperBitmap != null) {
+                        Image(
+                            bitmap = wallpaperBitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
+                            val padPx = (terminalPaddingDp * ctx.resources.displayMetrics.density).roundToInt()
                             TerminalCanvasView(ctx).apply {
-                                setPadding(12, 6, 12, 6)
+                                setPadding(padPx, (padPx / 2).coerceAtLeast(2), padPx, (padPx / 2).coerceAtLeast(2))
                                 setFontSizeSp(fontSizeSp, notifyListener = false)
+                                this.customTypeface = customTypeface
+                                this.lineSpacingMultiplier = lineSpacing
                                 this.cursorStyle = cursorStyle
+                                this.cursorBlinkEnabled = cursorBlink
                                 this.colorScheme = colorScheme
+                                this.backgroundAlpha = if (wallpaperBitmap != null) {
+                                    (wallpaperDim * 255f).roundToInt().coerceIn(40, 255)
+                                } else {
+                                    255
+                                }
+                                this.volumeKeyAction = volumeKeyAction
+                                this.onVolumeModifierToggle = { isCtrl ->
+                                    if (isCtrl) ctrlSticky = !ctrlSticky else altSticky = !altSticky
+                                    if (hapticEnabled) {
+                                        post { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                                    }
+                                }
                                 this.keepScreenOn = keepScreenOn
                                 this.session = activeSession
                                 activeSession.onBellEvent = {
@@ -742,8 +799,17 @@ fun TerminalScreen(
                                     view.post { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
                                 }
                             }
+                            view.customTypeface = customTypeface
+                            view.lineSpacingMultiplier = lineSpacing
                             view.cursorStyle = cursorStyle
+                            view.cursorBlinkEnabled = cursorBlink
                             view.colorScheme = colorScheme
+                            view.backgroundAlpha = if (wallpaperBitmap != null) {
+                                (wallpaperDim * 255f).roundToInt().coerceIn(40, 255)
+                            } else {
+                                255
+                            }
+                            view.volumeKeyAction = volumeKeyAction
                             view.keepScreenOn = keepScreenOn
                             view.ctrlStickyActive = ctrlSticky
                             view.altStickyActive = altSticky
@@ -812,10 +878,11 @@ fun TerminalScreen(
                     }
                 }
 
-                // Authentic Termux 7x2 Extra Keys Bar
+                // Authentic Termux Extra Keys Bar (supports Full 2-Row, Compact 1-Row, and Coding/Vim)
                 if (showExtraKeys) {
                     TermuxExtraKeysBar(
                         session = activeSession,
+                        preset = extraKeysPreset,
                         ctrlActive = ctrlSticky,
                         altActive = altSticky,
                         hapticEnabled = hapticEnabled,
@@ -1415,6 +1482,7 @@ private fun ChromeTabGridOverview(
 @Composable
 private fun TermuxExtraKeysBar(
     session: PtySession,
+    preset: ExtraKeysPreset,
     ctrlActive: Boolean,
     altActive: Boolean,
     hapticEnabled: Boolean,
@@ -1424,43 +1492,111 @@ private fun TermuxExtraKeysBar(
     val cs = MaterialTheme.colorScheme
     val pagerState = rememberPagerState(pageCount = { 2 })
 
-    val page1Row1 = listOf(
-        TermuxExtraKey("ESC", "~", onTap = { session.writeBytes(byteArrayOf(0x1B)) }, onLongPress = { session.writeText("~") }),
-        TermuxExtraKey("/", "\\", onTap = { session.writeText("/") }, onLongPress = { session.writeText("\\") }),
-        TermuxExtraKey("-", "|", onTap = { session.writeText("-") }, onLongPress = { session.writeText("|") }),
-        TermuxExtraKey("HOME", onTap = { session.sendHome() }),
-        TermuxExtraKey("↑", repeatable = true, onTap = { session.sendArrowUp() }),
-        TermuxExtraKey("END", onTap = { session.sendEnd() }),
-        TermuxExtraKey("PGUP", repeatable = true, onTap = { session.sendPageUp() })
-    )
-    val page1Row2 = listOf(
-        TermuxExtraKey("TAB", onTap = { session.writeBytes(byteArrayOf(0x09)) }, onLongPress = { session.writeText("\u001B[Z") }),
-        TermuxExtraKey("CTRL", isActive = ctrlActive, onTap = onToggleCtrl),
-        TermuxExtraKey("ALT", isActive = altActive, onTap = onToggleAlt),
-        TermuxExtraKey("←", repeatable = true, onTap = { session.sendArrowLeft() }),
-        TermuxExtraKey("↓", repeatable = true, onTap = { session.sendArrowDown() }),
-        TermuxExtraKey("→", repeatable = true, onTap = { session.sendArrowRight() }),
-        TermuxExtraKey("PGDN", repeatable = true, onTap = { session.sendPageDown() })
-    )
+    val (page1Row1, page1Row2, page2Row1, page2Row2) = when (preset) {
+        ExtraKeysPreset.COMPACT_1ROW -> {
+            val r1 = listOf(
+                TermuxExtraKey("ESC", "~", onTap = { session.writeBytes(byteArrayOf(0x1B)) }, onLongPress = { session.writeText("~") }),
+                TermuxExtraKey("TAB", onTap = { session.writeBytes(byteArrayOf(0x09)) }, onLongPress = { session.writeText("\u001B[Z") }),
+                TermuxExtraKey("CTRL", isActive = ctrlActive, onTap = onToggleCtrl),
+                TermuxExtraKey("ALT", isActive = altActive, onTap = onToggleAlt),
+                TermuxExtraKey("←", repeatable = true, onTap = { session.sendArrowLeft() }),
+                TermuxExtraKey("↑", "↓", repeatable = true, onTap = { session.sendArrowUp() }, onLongPress = { session.sendArrowDown() }),
+                TermuxExtraKey("→", repeatable = true, onTap = { session.sendArrowRight() })
+            )
+            val r2 = listOf(
+                TermuxExtraKey("↓", repeatable = true, onTap = { session.sendArrowDown() }),
+                TermuxExtraKey("/", "\\", onTap = { session.writeText("/") }, onLongPress = { session.writeText("\\") }),
+                TermuxExtraKey("-", "|", onTap = { session.writeText("-") }, onLongPress = { session.writeText("|") }),
+                TermuxExtraKey("HOME", onTap = { session.sendHome() }),
+                TermuxExtraKey("END", onTap = { session.sendEnd() }),
+                TermuxExtraKey("^C", onTap = { session.sendCtrlChar('C') }),
+                TermuxExtraKey("^D", onTap = { session.sendCtrlChar('D') })
+            )
+            arrayOf(r1, emptyList(), r2, emptyList())
+        }
 
-    val page2Row1 = listOf(
-        TermuxExtraKey("~", onTap = { session.writeText("~") }),
-        TermuxExtraKey("|", onTap = { session.writeText("|") }),
-        TermuxExtraKey("\\", onTap = { session.writeText("\\") }),
-        TermuxExtraKey("$", onTap = { session.writeText("$") }),
-        TermuxExtraKey("&", onTap = { session.writeText("&") }),
-        TermuxExtraKey(";", onTap = { session.writeText(";") }),
-        TermuxExtraKey("^C", onTap = { session.sendCtrlChar('C') })
-    )
-    val page2Row2 = listOf(
-        TermuxExtraKey("(", onTap = { session.writeText("(") }),
-        TermuxExtraKey(")", onTap = { session.writeText(")") }),
-        TermuxExtraKey("[", onTap = { session.writeText("[") }),
-        TermuxExtraKey("]", onTap = { session.writeText("]") }),
-        TermuxExtraKey("{", onTap = { session.writeText("{") }),
-        TermuxExtraKey("}", onTap = { session.writeText("}") }),
-        TermuxExtraKey("^D", onTap = { session.sendCtrlChar('D') })
-    )
+        ExtraKeysPreset.CODING_VIM -> {
+            val p1r1 = listOf(
+                TermuxExtraKey("ESC", onTap = { session.writeBytes(byteArrayOf(0x1B)) }),
+                TermuxExtraKey(":", ";", onTap = { session.writeText(":") }, onLongPress = { session.writeText(";") }),
+                TermuxExtraKey("/", "\\", onTap = { session.writeText("/") }, onLongPress = { session.writeText("\\") }),
+                TermuxExtraKey("-", "_", onTap = { session.writeText("-") }, onLongPress = { session.writeText("_") }),
+                TermuxExtraKey("{", "[", onTap = { session.writeText("{") }, onLongPress = { session.writeText("[") }),
+                TermuxExtraKey("}", "]", onTap = { session.writeText("}") }, onLongPress = { session.writeText("]") }),
+                TermuxExtraKey("^C", "^Z", onTap = { session.sendCtrlChar('C') }, onLongPress = { session.sendCtrlChar('Z') })
+            )
+            val p1r2 = listOf(
+                TermuxExtraKey("TAB", onTap = { session.writeBytes(byteArrayOf(0x09)) }, onLongPress = { session.writeText("\u001B[Z") }),
+                TermuxExtraKey("CTRL", isActive = ctrlActive, onTap = onToggleCtrl),
+                TermuxExtraKey("ALT", isActive = altActive, onTap = onToggleAlt),
+                TermuxExtraKey("←", repeatable = true, onTap = { session.sendArrowLeft() }),
+                TermuxExtraKey("↓", repeatable = true, onTap = { session.sendArrowDown() }),
+                TermuxExtraKey("↑", repeatable = true, onTap = { session.sendArrowUp() }),
+                TermuxExtraKey("→", repeatable = true, onTap = { session.sendArrowRight() })
+            )
+            val p2r1 = listOf(
+                TermuxExtraKey("~", "`", onTap = { session.writeText("~") }, onLongPress = { session.writeText("`") }),
+                TermuxExtraKey("|", "&", onTap = { session.writeText("|") }, onLongPress = { session.writeText("&") }),
+                TermuxExtraKey("(", "<", onTap = { session.writeText("(") }, onLongPress = { session.writeText("<") }),
+                TermuxExtraKey(")", ">", onTap = { session.writeText(")") }, onLongPress = { session.writeText(">") }),
+                TermuxExtraKey("$", "%", onTap = { session.writeText("$") }, onLongPress = { session.writeText("%") }),
+                TermuxExtraKey("HOME", onTap = { session.sendHome() }),
+                TermuxExtraKey("END", onTap = { session.sendEnd() })
+            )
+            val p2r2 = listOf(
+                TermuxExtraKey("[", onTap = { session.writeText("[") }),
+                TermuxExtraKey("]", onTap = { session.writeText("]") }),
+                TermuxExtraKey("\"", "'", onTap = { session.writeText("\"") }, onLongPress = { session.writeText("'") }),
+                TermuxExtraKey("=", "+", onTap = { session.writeText("=") }, onLongPress = { session.writeText("+") }),
+                TermuxExtraKey("PGUP", repeatable = true, onTap = { session.sendPageUp() }),
+                TermuxExtraKey("PGDN", repeatable = true, onTap = { session.sendPageDown() }),
+                TermuxExtraKey("^D", onTap = { session.sendCtrlChar('D') })
+            )
+            arrayOf(p1r1, p1r2, p2r1, p2r2)
+        }
+
+        ExtraKeysPreset.FULL_2ROW -> {
+            val p1r1 = listOf(
+                TermuxExtraKey("ESC", "~", onTap = { session.writeBytes(byteArrayOf(0x1B)) }, onLongPress = { session.writeText("~") }),
+                TermuxExtraKey("/", "\\", onTap = { session.writeText("/") }, onLongPress = { session.writeText("\\") }),
+                TermuxExtraKey("-", "|", onTap = { session.writeText("-") }, onLongPress = { session.writeText("|") }),
+                TermuxExtraKey("HOME", onTap = { session.sendHome() }),
+                TermuxExtraKey("↑", repeatable = true, onTap = { session.sendArrowUp() }),
+                TermuxExtraKey("END", onTap = { session.sendEnd() }),
+                TermuxExtraKey("PGUP", repeatable = true, onTap = { session.sendPageUp() })
+            )
+            val p1r2 = listOf(
+                TermuxExtraKey("TAB", onTap = { session.writeBytes(byteArrayOf(0x09)) }, onLongPress = { session.writeText("\u001B[Z") }),
+                TermuxExtraKey("CTRL", isActive = ctrlActive, onTap = onToggleCtrl),
+                TermuxExtraKey("ALT", isActive = altActive, onTap = onToggleAlt),
+                TermuxExtraKey("←", repeatable = true, onTap = { session.sendArrowLeft() }),
+                TermuxExtraKey("↓", repeatable = true, onTap = { session.sendArrowDown() }),
+                TermuxExtraKey("→", repeatable = true, onTap = { session.sendArrowRight() }),
+                TermuxExtraKey("PGDN", repeatable = true, onTap = { session.sendPageDown() })
+            )
+            val p2r1 = listOf(
+                TermuxExtraKey("~", onTap = { session.writeText("~") }),
+                TermuxExtraKey("|", onTap = { session.writeText("|") }),
+                TermuxExtraKey("\\", onTap = { session.writeText("\\") }),
+                TermuxExtraKey("$", onTap = { session.writeText("$") }),
+                TermuxExtraKey("&", onTap = { session.writeText("&") }),
+                TermuxExtraKey(";", onTap = { session.writeText(";") }),
+                TermuxExtraKey("^C", onTap = { session.sendCtrlChar('C') })
+            )
+            val p2r2 = listOf(
+                TermuxExtraKey("(", onTap = { session.writeText("(") }),
+                TermuxExtraKey(")", onTap = { session.writeText(")") }),
+                TermuxExtraKey("[", onTap = { session.writeText("[") }),
+                TermuxExtraKey("]", onTap = { session.writeText("]") }),
+                TermuxExtraKey("{", onTap = { session.writeText("{") }),
+                TermuxExtraKey("}", onTap = { session.writeText("}") }),
+                TermuxExtraKey("^D", onTap = { session.sendCtrlChar('D') })
+            )
+            arrayOf(p1r1, p1r2, p2r1, p2r2)
+        }
+    }
+
+    val isSingleRow = preset == ExtraKeysPreset.COMPACT_1ROW
 
     Surface(
         color = Color(0xFF141416),
@@ -1473,7 +1609,7 @@ private fun TermuxExtraKeysBar(
                 state = pagerState,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(74.dp)
+                    .height(if (isSingleRow) 38.dp else 74.dp)
             ) { page ->
                 val row1 = if (page == 0) page1Row1 else page2Row1
                 val row2 = if (page == 0) page1Row2 else page2Row2
@@ -1487,15 +1623,17 @@ private fun TermuxExtraKeysBar(
                             .fillMaxWidth()
                             .weight(1f)
                     )
-                    HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF222226))
-                    TermuxKeyRow(
-                        keys = row2,
-                        activeColor = cs.primary,
-                        hapticEnabled = hapticEnabled,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f)
-                    )
+                    if (!isSingleRow && row2.isNotEmpty()) {
+                        HorizontalDivider(thickness = 0.5.dp, color = Color(0xFF222226))
+                        TermuxKeyRow(
+                            keys = row2,
+                            activeColor = cs.primary,
+                            hapticEnabled = hapticEnabled,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                        )
+                    }
                 }
             }
         }

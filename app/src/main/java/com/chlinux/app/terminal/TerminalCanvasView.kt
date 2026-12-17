@@ -45,10 +45,67 @@ class TerminalCanvasView(context: Context) : View(context) {
     var onModifierConsumed: (() -> Unit)? = null
     var onFontSizeChanged: ((Float) -> Unit)? = null
     var onSelectionModeChanged: ((Boolean) -> Unit)? = null
+    var onVolumeModifierToggle: ((isCtrl: Boolean) -> Unit)? = null
 
     private var fontSizeSp: Float = TerminalPrefs.DEFAULT_FONT_SIZE_SP
     private var scrollOffsetLines: Int = 0
     private var accumulatedScrollY: Float = 0f
+
+    var lineSpacingMultiplier: Float = TerminalPrefs.DEFAULT_LINE_SPACING
+        set(value) {
+            val clamped = value.coerceIn(TerminalPrefs.MIN_LINE_SPACING, TerminalPrefs.MAX_LINE_SPACING)
+            if (field != clamped) {
+                field = clamped
+                updateMetrics()
+                syncTerminalSize()
+                invalidate()
+            }
+        }
+
+    var customTypeface: Typeface = Typeface.MONOSPACE
+        set(value) {
+            if (field != value) {
+                field = value
+                textPaint.typeface = value
+                updateMetrics()
+                syncTerminalSize()
+                invalidate()
+            }
+        }
+
+    var backgroundAlpha: Int = 255
+        set(value) {
+            val clamped = value.coerceIn(30, 255)
+            if (field != clamped) {
+                field = clamped
+                invalidate()
+            }
+        }
+
+    var volumeKeyAction: VolumeKeyAction = VolumeKeyAction.SYSTEM
+
+    private var cursorBlinkVisible: Boolean = true
+    private val cursorBlinkRunnable = object : Runnable {
+        override fun run() {
+            if (!cursorBlinkEnabled || !isAttachedToWindow) return
+            cursorBlinkVisible = !cursorBlinkVisible
+            invalidate()
+            postDelayed(this, 530L)
+        }
+    }
+
+    var cursorBlinkEnabled: Boolean = true
+        set(value) {
+            if (field != value) {
+                field = value
+                cursorBlinkVisible = true
+                removeCallbacks(cursorBlinkRunnable)
+                if (value && isAttachedToWindow) {
+                    postDelayed(cursorBlinkRunnable, 530L)
+                }
+                invalidate()
+            }
+        }
 
     // Interactive text selection state (in absolute buffer row coordinates)
     private var selecting: Boolean = false
@@ -195,6 +252,7 @@ class TerminalCanvasView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(cursorBlinkRunnable)
         session?.onVisualDirty = null
         super.onDetachedFromWindow()
     }
@@ -441,10 +499,19 @@ class TerminalCanvasView(context: Context) : View(context) {
         )
         textPaint.textSize = px
         val fm = textPaint.fontMetrics
-        val extraLeading = (px * 0.08f).coerceIn(1f, 3f)
+        val baseLine = ceil((fm.descent - fm.ascent + fm.leading).toDouble()).toFloat()
         cellWidth = max(2f, textPaint.measureText("M"))
-        cellHeight = max(4f, ceil((fm.descent - fm.ascent + fm.leading).toDouble()).toFloat() + extraLeading)
-        textBaselineOffset = -fm.ascent + extraLeading * 0.5f
+        cellHeight = max(4f, baseLine * lineSpacingMultiplier)
+        textBaselineOffset = -fm.ascent + (cellHeight - baseLine) * 0.5f
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        cursorBlinkVisible = true
+        removeCallbacks(cursorBlinkRunnable)
+        if (cursorBlinkEnabled) {
+            postDelayed(cursorBlinkRunnable, 530L)
+        }
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -519,7 +586,23 @@ class TerminalCanvasView(context: Context) : View(context) {
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            when (volumeKeyAction) {
+                VolumeKeyAction.SYSTEM -> return super.onKeyDown(keyCode, event)
+                VolumeKeyAction.ZOOM -> {
+                    val delta = if (keyCode == KeyEvent.KEYCODE_VOLUME_UP) 1f else -1f
+                    setFontSizeSp(fontSizeSp + delta, notifyListener = true)
+                    return true
+                }
+                VolumeKeyAction.MODIFIERS -> {
+                    onVolumeModifierToggle?.invoke(keyCode == KeyEvent.KEYCODE_VOLUME_UP)
+                    return true
+                }
+            }
+        }
+
         val s = session ?: return super.onKeyDown(keyCode, event)
+        cursorBlinkVisible = true
         if (selecting) clearSelection()
         scrollToBottom()
 
@@ -605,6 +688,15 @@ class TerminalCanvasView(context: Context) : View(context) {
         }
 
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if ((keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) &&
+            volumeKeyAction != VolumeKeyAction.SYSTEM
+        ) {
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -704,7 +796,7 @@ class TerminalCanvasView(context: Context) : View(context) {
     override fun onDraw(canvas: Canvas) {
         invalidationScheduled.set(false)
         super.onDraw(canvas)
-        bgPaint.color = colorScheme.bg
+        bgPaint.color = (colorScheme.bg and 0x00FFFFFF) or (backgroundAlpha shl 24)
         canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
 
         val emu = session?.emulator ?: return
@@ -884,7 +976,7 @@ class TerminalCanvasView(context: Context) : View(context) {
                 }
             }
 
-            if (clampedOffset == 0 && emu.cursorVisible && !selecting) {
+            if (clampedOffset == 0 && emu.cursorVisible && !selecting && (!cursorBlinkEnabled || cursorBlinkVisible)) {
                 val cLeft = startX + emu.cursorCol * cellWidth
                 val cTop = startY + emu.cursorRow * cellHeight
                 when (cursorStyle) {

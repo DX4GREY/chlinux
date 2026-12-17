@@ -115,10 +115,12 @@ fun VncViewerScreen(
     var inputMode by remember { mutableStateOf(TerminalPrefs.getVncDefaultInputMode(context)) }
     val trackpadSensitivity = remember { TerminalPrefs.getVncTrackpadSensitivity(context) }
     val autoLandscape = remember { TerminalPrefs.getVncAutoLandscape(context) }
+    val bubbleOpacity = remember { TerminalPrefs.getVncBubbleOpacity(context) }
+    val startMuted = remember { TerminalPrefs.getVncStartMuted(context) }
     var menuExpanded by remember { mutableStateOf(false) }
     var showExtraKeys by remember { mutableStateOf(false) }
     var isLandscapeLocked by remember { mutableStateOf(autoLandscape) }
-    var audioMuted by remember { mutableStateOf(!audioEnabled) }
+    var audioMuted by remember { mutableStateOf(!audioEnabled || startMuted) }
     var audioConnected by remember { mutableStateOf(false) }
 
     var ctrlSticky by remember { mutableStateOf(false) }
@@ -353,8 +355,8 @@ fun VncViewerScreen(
         ) {
             Surface(
                 shape = CircleShape,
-                color = cs.surfaceContainerHighest.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.7f)),
+                color = cs.surfaceContainerHighest.copy(alpha = bubbleOpacity),
+                border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = (bubbleOpacity * 0.9f).coerceIn(0.25f, 0.95f))),
                 shadowElevation = 6.dp,
                 modifier = Modifier
                     .size(42.dp)
@@ -365,7 +367,7 @@ fun VncViewerScreen(
                     Icon(
                         imageVector = Icons.Rounded.Menu,
                         contentDescription = "Open VNC Menu",
-                        tint = cs.onSurface,
+                        tint = cs.onSurface.copy(alpha = bubbleOpacity.coerceAtLeast(0.55f)),
                         modifier = Modifier.size(20.dp)
                     )
                 }

@@ -50,7 +50,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
+import com.chlinux.app.ui.theme.ChLinuxCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -274,7 +274,7 @@ fun DistroDetailScreen(
                 }
 
                 // Hero Card + Open Chroot CTA
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
@@ -369,7 +369,7 @@ fun DistroDetailScreen(
                 }
 
                 // Storage & System Info Card
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -490,7 +490,7 @@ fun DistroDetailScreen(
                 }
 
                 // Required Mount Partitions Card (7/7 including /dev/shm tmpfs)
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -626,7 +626,7 @@ fun DistroDetailScreen(
                 }
 
                 // Custom Bind Mounts Card
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -718,7 +718,7 @@ fun DistroDetailScreen(
                 }
 
                 // Startup Script & Network (SSH) Card
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1063,7 +1063,7 @@ fun DistroDetailScreen(
                 }
 
                 // Environment Variables Card
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1151,7 +1151,7 @@ fun DistroDetailScreen(
                 }
 
                 // Management & Backup Card
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)

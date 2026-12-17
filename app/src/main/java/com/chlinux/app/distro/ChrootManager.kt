@@ -2554,7 +2554,8 @@ EOF
             packageManager = if (packageManager.equals("unknown", ignoreCase = true)) detectedPm else packageManager,
             badgeText = badgeText,
             accentColorHex = accentColorHex,
-            installedAt = System.currentTimeMillis()
+            installedAt = System.currentTimeMillis(),
+            vncConfig = VncConfig(resolution = TerminalPrefs.cachedVncDefaultResolution)
         )
 
         val updatedList = loadInstalledDistros() + installed

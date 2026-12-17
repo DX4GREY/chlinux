@@ -124,9 +124,8 @@ class MainActivity : ComponentActivity() {
         handleNavigationIntent(intent)
         enableEdgeToEdge()
         setContent {
-            val themeMode by TerminalPrefs.themeMode.collectAsState()
-            val dynamicColor by TerminalPrefs.dynamicColor.collectAsState()
-            ChLinuxTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
+            val uiConfig by TerminalPrefs.uiConfig.collectAsState()
+            ChLinuxTheme(uiConfig = uiConfig) {
                 ChLinuxApp(
                     pendingOpenTerminal = pendingOpenTerminal,
                     onConsumedPendingOpen = { pendingOpenTerminal.value = null },
@@ -205,7 +204,7 @@ private fun ChLinuxApp(
     val scope = rememberCoroutineScope()
 
     var route by remember { mutableStateOf<AppRoute>(AppRoute.Splash) }
-    var homeSelectedTab by remember { mutableIntStateOf(0) }
+    var homeSelectedTab by remember { mutableIntStateOf(TerminalPrefs.getDefaultStartTab(context)) }
     var splashStatus by remember { mutableStateOf("Checking root access...") }
     var shortcutBusyMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingRoot by remember { mutableStateOf(false) }

@@ -37,7 +37,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ElevatedCard
+import com.chlinux.app.ui.theme.ChLinuxCard
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -180,9 +180,9 @@ fun VncTabContent(
                 val resText = if (cfg.resolution.equals("auto", ignoreCase = true)) "Auto" else cfg.resolution
                 val hostAddr = if (cfg.localhostOnly || localIp == "Offline") "127.0.0.1:${cfg.port}" else "$localIp:${cfg.port}"
 
-                ElevatedCard(
+                ChLinuxCard(
                     modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.elevatedCardColors(containerColor = cs.secondaryContainer)
+                    containerColor = cs.secondaryContainer
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -314,7 +314,7 @@ fun VncTabContent(
                 val resText = if (cfg.resolution.equals("auto", ignoreCase = true)) "Auto" else cfg.resolution
                 val netText = if (cfg.localhostOnly) "Localhost" else "LAN"
 
-                ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+                ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                     Column(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)

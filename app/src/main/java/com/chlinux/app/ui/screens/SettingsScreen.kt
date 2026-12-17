@@ -2,13 +2,19 @@ package com.chlinux.app.ui.screens
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -19,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -26,16 +33,22 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FontDownload
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
@@ -51,6 +64,7 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,23 +78,37 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.root.RootManager
 import com.chlinux.app.root.RootStatus
+import com.chlinux.app.terminal.AppAccentColor
 import com.chlinux.app.terminal.AppThemeMode
 import com.chlinux.app.terminal.CursorStyle
+import com.chlinux.app.terminal.ExtraKeysPreset
+import com.chlinux.app.terminal.NavBarLabelStyle
 import com.chlinux.app.terminal.TerminalColorScheme
 import com.chlinux.app.terminal.TerminalPrefs
+import com.chlinux.app.terminal.UiCardStyle
+import com.chlinux.app.terminal.UiCornerStyle
+import com.chlinux.app.terminal.VolumeKeyAction
+import com.chlinux.app.ui.theme.ChLinuxCard
 import com.chlinux.app.update.AppUpdateChecker
 import com.chlinux.app.update.UpdateCheckResult
 import com.chlinux.app.vnc.VncInputMode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -97,14 +125,36 @@ fun SettingsScreen(
     val cs = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
 
-    // Appearance
+    // Appearance & UI
     var selectedTheme by remember { mutableStateOf(TerminalPrefs.getThemeMode(context)) }
     var dynamicColor by remember { mutableStateOf(TerminalPrefs.getDynamicColor(context)) }
+    var selectedAccent by remember { mutableStateOf(TerminalPrefs.getAccentColor(context)) }
+    var selectedCornerStyle by remember { mutableStateOf(TerminalPrefs.getCornerStyle(context)) }
+    var selectedCardStyle by remember { mutableStateOf(TerminalPrefs.getCardStyle(context)) }
+    var uiFontScale by remember { mutableFloatStateOf(TerminalPrefs.getUiFontScale(context)) }
+
+    // Home & Navigation UI
+    var defaultStartTab by remember { mutableIntStateOf(TerminalPrefs.getDefaultStartTab(context)) }
+    var navBarLabelStyle by remember { mutableStateOf(TerminalPrefs.getNavBarLabelStyle(context)) }
+    var compactHomeCards by remember { mutableStateOf(TerminalPrefs.getCompactHomeCards(context)) }
+    var showHomeStats by remember { mutableStateOf(TerminalPrefs.getShowHomeStats(context)) }
+    var showHomeHostMonitor by remember { mutableStateOf(TerminalPrefs.getShowHomeHostMonitor(context)) }
+    var showHomeHeaderMeta by remember { mutableStateOf(TerminalPrefs.getShowHomeHeaderMeta(context)) }
 
     // Terminal
     var fontSizeSp by remember { mutableFloatStateOf(TerminalPrefs.getFontSizeSp(context)) }
+    var customFontName by remember { mutableStateOf(TerminalPrefs.getCustomFontName(context)) }
+    var fontReloadNonce by remember { mutableIntStateOf(0) }
     var selectedCursor by remember { mutableStateOf(TerminalPrefs.getCursorStyle(context)) }
+    var cursorBlink by remember { mutableStateOf(TerminalPrefs.getCursorBlink(context)) }
+    var lineSpacing by remember { mutableFloatStateOf(TerminalPrefs.getLineSpacing(context)) }
+    var terminalPaddingDp by remember { mutableIntStateOf(TerminalPrefs.getTerminalPaddingDp(context)) }
     var selectedColorScheme by remember { mutableStateOf(TerminalPrefs.getColorScheme(context)) }
+    var hasWallpaper by remember { mutableStateOf(TerminalPrefs.hasTerminalWallpaper(context)) }
+    var wallpaperDim by remember { mutableFloatStateOf(TerminalPrefs.getTerminalWallpaperDim(context)) }
+    var wallpaperReloadNonce by remember { mutableIntStateOf(0) }
+    var extraKeysPreset by remember { mutableStateOf(TerminalPrefs.getExtraKeysPreset(context)) }
+    var volumeKeyAction by remember { mutableStateOf(TerminalPrefs.getVolumeKeyAction(context)) }
     var scrollbackLines by remember { mutableIntStateOf(TerminalPrefs.getScrollbackLines(context)) }
     var keepScreenOn by remember { mutableStateOf(TerminalPrefs.getKeepScreenOn(context)) }
     var hapticEnabled by remember { mutableStateOf(TerminalPrefs.getHapticEnabled(context)) }
@@ -116,11 +166,15 @@ fun SettingsScreen(
     var vncInputMode by remember { mutableStateOf(TerminalPrefs.getVncDefaultInputMode(context)) }
     var vncSensitivity by remember { mutableFloatStateOf(TerminalPrefs.getVncTrackpadSensitivity(context)) }
     var vncAutoLandscape by remember { mutableStateOf(TerminalPrefs.getVncAutoLandscape(context)) }
+    var vncBubbleOpacity by remember { mutableFloatStateOf(TerminalPrefs.getVncBubbleOpacity(context)) }
+    var vncStartMuted by remember { mutableStateOf(TerminalPrefs.getVncStartMuted(context)) }
+    var vncDefaultResolution by remember { mutableStateOf(TerminalPrefs.getVncDefaultResolution(context)) }
 
     // Chroot & System
     var defaultDnsInput by remember { mutableStateOf(TerminalPrefs.getDefaultDns(context)) }
     var autoAcquireWakeLock by remember { mutableStateOf(TerminalPrefs.getAutoAcquireWakeLock(context)) }
     var cacheSizeBytes by remember { mutableLongStateOf(0L) }
+    var showResetConfirm by remember { mutableStateOf(false) }
 
     // Updates
     var autoCheckUpdates by remember { mutableStateOf(TerminalPrefs.getAutoCheckUpdates(context)) }
@@ -134,12 +188,57 @@ fun SettingsScreen(
         AppUpdateChecker.getInstalledVersionName(context)
     }
 
+    val previewFontFamily = remember(fontReloadNonce) {
+        runCatching { FontFamily(TerminalPrefs.loadTerminalTypeface(context)) }
+            .getOrDefault(FontFamily.Monospace)
+    }
+
+    val previewWallpaperBitmap: ImageBitmap? = remember(wallpaperReloadNonce, hasWallpaper) {
+        if (!hasWallpaper) {
+            null
+        } else {
+            val f = TerminalPrefs.getTerminalWallpaperFile(context)
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, opts)
+                var sample = 1
+                while (opts.outWidth / sample > 720 || opts.outHeight / sample > 720) {
+                    sample *= 2
+                }
+                BitmapFactory.decodeFile(
+                    f.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = sample }
+                )?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+
     fun reloadFromPrefs() {
         selectedTheme = TerminalPrefs.getThemeMode(context)
         dynamicColor = TerminalPrefs.getDynamicColor(context)
+        selectedAccent = TerminalPrefs.getAccentColor(context)
+        selectedCornerStyle = TerminalPrefs.getCornerStyle(context)
+        selectedCardStyle = TerminalPrefs.getCardStyle(context)
+        uiFontScale = TerminalPrefs.getUiFontScale(context)
+        defaultStartTab = TerminalPrefs.getDefaultStartTab(context)
+        navBarLabelStyle = TerminalPrefs.getNavBarLabelStyle(context)
+        compactHomeCards = TerminalPrefs.getCompactHomeCards(context)
+        showHomeStats = TerminalPrefs.getShowHomeStats(context)
+        showHomeHostMonitor = TerminalPrefs.getShowHomeHostMonitor(context)
+        showHomeHeaderMeta = TerminalPrefs.getShowHomeHeaderMeta(context)
         fontSizeSp = TerminalPrefs.getFontSizeSp(context)
+        customFontName = TerminalPrefs.getCustomFontName(context)
+        fontReloadNonce++
         selectedCursor = TerminalPrefs.getCursorStyle(context)
+        cursorBlink = TerminalPrefs.getCursorBlink(context)
+        lineSpacing = TerminalPrefs.getLineSpacing(context)
+        terminalPaddingDp = TerminalPrefs.getTerminalPaddingDp(context)
         selectedColorScheme = TerminalPrefs.getColorScheme(context)
+        hasWallpaper = TerminalPrefs.hasTerminalWallpaper(context)
+        wallpaperDim = TerminalPrefs.getTerminalWallpaperDim(context)
+        wallpaperReloadNonce++
+        extraKeysPreset = TerminalPrefs.getExtraKeysPreset(context)
+        volumeKeyAction = TerminalPrefs.getVolumeKeyAction(context)
         scrollbackLines = TerminalPrefs.getScrollbackLines(context)
         keepScreenOn = TerminalPrefs.getKeepScreenOn(context)
         hapticEnabled = TerminalPrefs.getHapticEnabled(context)
@@ -149,6 +248,9 @@ fun SettingsScreen(
         vncInputMode = TerminalPrefs.getVncDefaultInputMode(context)
         vncSensitivity = TerminalPrefs.getVncTrackpadSensitivity(context)
         vncAutoLandscape = TerminalPrefs.getVncAutoLandscape(context)
+        vncBubbleOpacity = TerminalPrefs.getVncBubbleOpacity(context)
+        vncStartMuted = TerminalPrefs.getVncStartMuted(context)
+        vncDefaultResolution = TerminalPrefs.getVncDefaultResolution(context)
         defaultDnsInput = TerminalPrefs.getDefaultDns(context)
         autoAcquireWakeLock = TerminalPrefs.getAutoAcquireWakeLock(context)
         autoCheckUpdates = TerminalPrefs.getAutoCheckUpdates(context)
@@ -172,6 +274,42 @@ fun SettingsScreen(
                 } else {
                     Toast.makeText(context, "Invalid ChLinux settings JSON file", Toast.LENGTH_LONG).show()
                 }
+            }
+        }
+    }
+
+    val fontPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) {
+                    TerminalPrefs.saveCustomFontFromUri(context, uri)
+                }
+                if (ok) {
+                    customFontName = msg
+                    fontReloadNonce++
+                    Toast.makeText(context, "Loaded font: $msg", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    val wallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val (ok, msg) = withContext(Dispatchers.IO) {
+                    TerminalPrefs.saveTerminalWallpaperFromUri(context, uri)
+                }
+                if (ok) {
+                    hasWallpaper = true
+                    wallpaperReloadNonce++
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -209,13 +347,13 @@ fun SettingsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // 1. Appearance Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            // 1. Appearance & Theme Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    SectionTitle(icon = Icons.Rounded.Palette, title = "Appearance")
+                    SectionTitle(icon = Icons.Rounded.Palette, title = "Appearance & Theme")
 
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
@@ -254,16 +392,281 @@ fun SettingsScreen(
                             }
                         )
                     }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Accent Color Palette",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                Text(
+                                    text = "Tap to override Monet",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = cs.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AppAccentColor.entries.forEach { accent ->
+                                val isActive = selectedAccent == accent &&
+                                    (!dynamicColor || Build.VERSION.SDK_INT < Build.VERSION_CODES.S)
+                                FilterChip(
+                                    selected = isActive,
+                                    onClick = {
+                                        if (dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            dynamicColor = false
+                                            TerminalPrefs.saveDynamicColor(context, false)
+                                        }
+                                        selectedAccent = accent
+                                        TerminalPrefs.saveAccentColor(context, accent)
+                                    },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(accent.previewHex))
+                                                .border(
+                                                    width = 1.dp,
+                                                    color = cs.outline.copy(alpha = 0.5f),
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                    },
+                                    label = { Text(accent.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Card Style",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            UiCardStyle.entries.forEach { style ->
+                                FilterChip(
+                                    selected = selectedCardStyle == style,
+                                    onClick = {
+                                        selectedCardStyle = style
+                                        TerminalPrefs.saveCardStyle(context, style)
+                                    },
+                                    label = { Text(style.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Corner Roundness",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            UiCornerStyle.entries.forEach { style ->
+                                FilterChip(
+                                    selected = selectedCornerStyle == style,
+                                    onClick = {
+                                        selectedCornerStyle = style
+                                        TerminalPrefs.saveCornerStyle(context, style)
+                                    },
+                                    label = { Text(style.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "UI Text Scale",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${(uiFontScale * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = uiFontScale,
+                            onValueChange = { raw ->
+                                val snapped = (raw * 20f).roundToInt() / 20f
+                                uiFontScale = snapped
+                                TerminalPrefs.saveUiFontScale(context, snapped)
+                            },
+                            valueRange = TerminalPrefs.MIN_UI_FONT_SCALE..TerminalPrefs.MAX_UI_FONT_SCALE
+                        )
+                    }
                 }
             }
 
-            // 2. Terminal Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            // 2. Home & Navigation UI Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SectionTitle(icon = Icons.Rounded.DashboardCustomize, title = "Home & Navigation UI")
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Default Start Tab",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(0 to "Distros", 1 to "VNC").forEach { (idx, label) ->
+                                FilterChip(
+                                    selected = defaultStartTab == idx,
+                                    onClick = {
+                                        defaultStartTab = idx
+                                        TerminalPrefs.saveDefaultStartTab(context, idx)
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Navigation Bar Labels",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            NavBarLabelStyle.entries.forEach { style ->
+                                FilterChip(
+                                    selected = navBarLabelStyle == style,
+                                    onClick = {
+                                        navBarLabelStyle = style
+                                        TerminalPrefs.saveNavBarLabelStyle(context, style)
+                                    },
+                                    label = { Text(style.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    SettingSwitchRow(
+                        title = "Compact Distro Cards",
+                        subtitle = "Slimmer layout hiding rootfs path to fit more distros on Home",
+                        checked = compactHomeCards,
+                        onCheckedChange = {
+                            compactHomeCards = it
+                            TerminalPrefs.saveCompactHomeCards(context, it)
+                        }
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    SettingSwitchRow(
+                        title = "Show Summary Stats Row",
+                        subtitle = "Display Distros, Mounted, and SELinux stat cards on Home",
+                        checked = showHomeStats,
+                        onCheckedChange = {
+                            showHomeStats = it
+                            TerminalPrefs.saveShowHomeStats(context, it)
+                        }
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    SettingSwitchRow(
+                        title = "Show Host Resource Monitor",
+                        subtitle = "Display live RAM, /data storage, and Local IP monitor on Home",
+                        checked = showHomeHostMonitor,
+                        onCheckedChange = {
+                            showHomeHostMonitor = it
+                            TerminalPrefs.saveShowHomeHostMonitor(context, it)
+                        }
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    SettingSwitchRow(
+                        title = "Show Header Root Badge & Kernel",
+                        subtitle = "Disable for a minimal top app bar on Home",
+                        checked = showHomeHeaderMeta,
+                        onCheckedChange = {
+                            showHomeHeaderMeta = it
+                            TerminalPrefs.saveShowHomeHeaderMeta(context, it)
+                        }
+                    )
+                }
+            }
+
+            // 3. Terminal Customization Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SectionTitle(icon = Icons.Rounded.Terminal, title = "Terminal")
+
+                    // Live Terminal Preview
+                    LiveTerminalPreviewCard(
+                        scheme = selectedColorScheme,
+                        fontSizeSp = fontSizeSp,
+                        fontFamily = previewFontFamily,
+                        lineSpacing = lineSpacing,
+                        paddingDp = terminalPaddingDp,
+                        cursorStyle = selectedCursor,
+                        cursorBlink = cursorBlink,
+                        wallpaperBitmap = previewWallpaperBitmap,
+                        wallpaperDim = wallpaperDim
+                    )
 
                     Column {
                         Row(
@@ -296,6 +699,57 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
 
+                    // Custom Terminal Font (.ttf / .otf)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Terminal Font",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = customFontName ?: "Default Monospace",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = {
+                                    fontPicker.launch(arrayOf("font/ttf", "font/otf", "application/x-font-ttf", "*/*"))
+                                }
+                            ) {
+                                Icon(Icons.Rounded.FontDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Import")
+                            }
+                            if (customFontName != null) {
+                                IconButton(
+                                    onClick = {
+                                        TerminalPrefs.clearCustomFont(context)
+                                        customFontName = null
+                                        fontReloadNonce++
+                                        Toast.makeText(context, "Restored default monospace font", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Reset font")
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
                             text = "Color Scheme",
@@ -314,6 +768,15 @@ fun SettingsScreen(
                                     onClick = {
                                         selectedColorScheme = scheme
                                         TerminalPrefs.saveColorScheme(context, scheme)
+                                    },
+                                    leadingIcon = {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(12.dp)
+                                                .clip(CircleShape)
+                                                .background(Color(scheme.bg))
+                                                .border(1.dp, Color(scheme.cursor), CircleShape)
+                                        )
                                     },
                                     label = { Text(scheme.label) }
                                 )
@@ -341,6 +804,208 @@ fun SettingsScreen(
                                         TerminalPrefs.saveCursorStyle(context, style)
                                     },
                                     label = { Text(style.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    SettingSwitchRow(
+                        title = "Cursor Blinking",
+                        subtitle = "Animate blinking cursor when terminal is idle",
+                        checked = cursorBlink,
+                        onCheckedChange = {
+                            cursorBlink = it
+                            TerminalPrefs.saveCursorBlink(context, it)
+                        }
+                    )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Line Spacing",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${String.format(Locale.US, "%.2f", lineSpacing)}x",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = lineSpacing,
+                            onValueChange = { raw ->
+                                val snapped = (raw * 20f).roundToInt() / 20f
+                                lineSpacing = snapped
+                                TerminalPrefs.saveLineSpacing(context, snapped)
+                            },
+                            valueRange = TerminalPrefs.MIN_LINE_SPACING..TerminalPrefs.MAX_LINE_SPACING
+                        )
+                    }
+
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Screen Edge Padding",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${terminalPaddingDp} dp",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = terminalPaddingDp.toFloat(),
+                            onValueChange = { raw ->
+                                val snapped = ((raw / 2f).roundToInt() * 2)
+                                    .coerceIn(TerminalPrefs.MIN_TERMINAL_PADDING_DP, TerminalPrefs.MAX_TERMINAL_PADDING_DP)
+                                terminalPaddingDp = snapped
+                                TerminalPrefs.saveTerminalPaddingDp(context, snapped)
+                            },
+                            valueRange = TerminalPrefs.MIN_TERMINAL_PADDING_DP.toFloat()..TerminalPrefs.MAX_TERMINAL_PADDING_DP.toFloat()
+                        )
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    // Terminal Background Wallpaper & Dimming
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Terminal Wallpaper",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = if (hasWallpaper) "Custom image active" else "Solid color scheme background",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            FilledTonalButton(
+                                onClick = { wallpaperPicker.launch(arrayOf("image/*")) }
+                            ) {
+                                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (hasWallpaper) "Change" else "Choose")
+                            }
+                            if (hasWallpaper) {
+                                IconButton(
+                                    onClick = {
+                                        TerminalPrefs.clearTerminalWallpaper(context)
+                                        hasWallpaper = false
+                                        wallpaperReloadNonce++
+                                        Toast.makeText(context, "Terminal wallpaper removed", Toast.LENGTH_SHORT).show()
+                                    }
+                                ) {
+                                    Icon(Icons.Rounded.Close, contentDescription = "Remove wallpaper")
+                                }
+                            }
+                        }
+                    }
+
+                    if (hasWallpaper) {
+                        Column {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Wallpaper Dimming",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    text = "${(wallpaperDim * 100f).roundToInt()}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = cs.primary
+                                )
+                            }
+                            Slider(
+                                value = wallpaperDim,
+                                onValueChange = { raw ->
+                                    val snapped = (raw * 20f).roundToInt() / 20f
+                                    wallpaperDim = snapped
+                                    TerminalPrefs.saveTerminalWallpaperDim(context, snapped)
+                                },
+                                valueRange = TerminalPrefs.MIN_WALLPAPER_DIM..TerminalPrefs.MAX_WALLPAPER_DIM
+                            )
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Extra Keys Layout",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ExtraKeysPreset.entries.forEach { preset ->
+                                FilterChip(
+                                    selected = extraKeysPreset == preset,
+                                    onClick = {
+                                        extraKeysPreset = preset
+                                        TerminalPrefs.saveExtraKeysPreset(context, preset)
+                                    },
+                                    label = { Text(preset.label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Volume Keys Action",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            VolumeKeyAction.entries.forEach { action ->
+                                FilterChip(
+                                    selected = volumeKeyAction == action,
+                                    onClick = {
+                                        volumeKeyAction = action
+                                        TerminalPrefs.saveVolumeKeyAction(context, action)
+                                    },
+                                    label = { Text(action.label) }
                                 )
                             }
                         }
@@ -401,7 +1066,7 @@ fun SettingsScreen(
 
                     SettingSwitchRow(
                         title = "Show Extra Keys Bar",
-                        subtitle = "Display 7x2 shortcut keys bar above keyboard",
+                        subtitle = "Display shortcut keys bar above keyboard",
                         checked = showExtraKeys,
                         onCheckedChange = {
                             showExtraKeys = it
@@ -435,8 +1100,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 3. VNC Desktop Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            // 4. VNC Desktop Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -499,6 +1164,69 @@ fun SettingsScreen(
 
                     HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
 
+                    Column {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Floating Menu Bubble Opacity",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(
+                                text = "${(vncBubbleOpacity * 100f).roundToInt()}%",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = FontFamily.Monospace,
+                                color = cs.primary
+                            )
+                        }
+                        Slider(
+                            value = vncBubbleOpacity,
+                            onValueChange = { raw ->
+                                val snapped = (raw * 20f).roundToInt() / 20f
+                                vncBubbleOpacity = snapped
+                                TerminalPrefs.saveVncBubbleOpacity(context, snapped)
+                            },
+                            valueRange = TerminalPrefs.MIN_VNC_BUBBLE_OPACITY..TerminalPrefs.MAX_VNC_BUBBLE_OPACITY
+                        )
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Default Resolution (New Distros)",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "auto" to "Auto (Screen)",
+                                "1280x720" to "1280x720",
+                                "1600x900" to "1600x900",
+                                "1920x1080" to "1920x1080"
+                            ).forEach { (value, label) ->
+                                FilterChip(
+                                    selected = vncDefaultResolution.equals(value, ignoreCase = true),
+                                    onClick = {
+                                        vncDefaultResolution = value
+                                        TerminalPrefs.saveVncDefaultResolution(context, value)
+                                    },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
                     SettingSwitchRow(
                         title = "Auto-Landscape in VNC",
                         subtitle = "Automatically lock to landscape orientation when opening VNC",
@@ -508,11 +1236,23 @@ fun SettingsScreen(
                             TerminalPrefs.saveVncAutoLandscape(context, it)
                         }
                     )
+
+                    HorizontalDivider(color = cs.outlineVariant.copy(alpha = 0.5f))
+
+                    SettingSwitchRow(
+                        title = "Start VNC Audio Muted",
+                        subtitle = "Keep desktop audio muted until unmuted from the floating menu",
+                        checked = vncStartMuted,
+                        onCheckedChange = {
+                            vncStartMuted = it
+                            TerminalPrefs.saveVncStartMuted(context, it)
+                        }
+                    )
                 }
             }
 
-            // 4. Chroot & System Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            // 5. Chroot & System Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -631,11 +1371,22 @@ fun SettingsScreen(
                             Text("Import JSON", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = { showResetConfirm = true },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = cs.error),
+                        border = BorderStroke(1.dp, cs.error.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Reset Settings to Defaults")
+                    }
                 }
             }
 
-            // 5. App Updates Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            // 6. App Updates Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -800,8 +1551,8 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Root & Environment Diagnostics Card
-            ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+            // 7. Root & Environment Diagnostics Card
+            ChLinuxCard(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -818,6 +1569,198 @@ fun SettingsScreen(
             }
 
             Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.RestartAlt,
+                    contentDescription = null,
+                    tint = cs.error
+                )
+            },
+            title = { Text("Reset Settings?") },
+            text = {
+                Text(
+                    text = "This restores all UI, terminal, VNC, and system settings to defaults and removes any custom terminal font or wallpaper. Installed Linux distros and saved command snippets are not affected.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = cs.error, contentColor = cs.onError),
+                    onClick = {
+                        showResetConfirm = false
+                        TerminalPrefs.resetAllSettings(context)
+                        reloadFromPrefs()
+                        Toast.makeText(context, "Settings restored to defaults", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun LiveTerminalPreviewCard(
+    scheme: TerminalColorScheme,
+    fontSizeSp: Float,
+    fontFamily: FontFamily,
+    lineSpacing: Float,
+    paddingDp: Int,
+    cursorStyle: CursorStyle,
+    cursorBlink: Boolean,
+    wallpaperBitmap: ImageBitmap?,
+    wallpaperDim: Float
+) {
+    val cs = MaterialTheme.colorScheme
+    var blinkVisible by remember(cursorBlink) { mutableStateOf(true) }
+
+    LaunchedEffect(cursorBlink) {
+        if (!cursorBlink) {
+            blinkVisible = true
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(530L)
+            blinkVisible = !blinkVisible
+        }
+    }
+
+    val clampedFontSp = fontSizeSp.coerceIn(8f, 18f)
+    val lineHeightSp = (clampedFontSp * lineSpacing * 1.25f).sp
+    val bgColor = Color(scheme.bg)
+    val fgColor = Color(scheme.fg)
+    val cursorColor = Color(scheme.cursor)
+    val promptColor = Color(scheme.ansi16.getOrElse(2) { scheme.cursor })
+    val pathColor = Color(scheme.ansi16.getOrElse(4) { scheme.cursor })
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.small)
+            .border(1.dp, cs.outlineVariant, MaterialTheme.shapes.small)
+            .background(bgColor)
+    ) {
+        if (wallpaperBitmap != null) {
+            Image(
+                bitmap = wallpaperBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(bgColor.copy(alpha = wallpaperDim))
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = paddingDp.coerceIn(4, 24).dp, vertical = (paddingDp / 2).coerceIn(6, 16).dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "root@chlinux",
+                    color = promptColor,
+                    fontSize = clampedFontSp.sp,
+                    lineHeight = lineHeightSp,
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = ":",
+                    color = fgColor,
+                    fontSize = clampedFontSp.sp,
+                    lineHeight = lineHeightSp,
+                    fontFamily = fontFamily
+                )
+                Text(
+                    text = "~",
+                    color = pathColor,
+                    fontSize = clampedFontSp.sp,
+                    lineHeight = lineHeightSp,
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "# uname -sm",
+                    color = fgColor,
+                    fontSize = clampedFontSp.sp,
+                    lineHeight = lineHeightSp,
+                    fontFamily = fontFamily,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "Linux aarch64",
+                color = fgColor.copy(alpha = 0.9f),
+                fontSize = clampedFontSp.sp,
+                lineHeight = lineHeightSp,
+                fontFamily = fontFamily
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "root@chlinux",
+                    color = promptColor,
+                    fontSize = clampedFontSp.sp,
+                    lineHeight = lineHeightSp,
+                    fontFamily = fontFamily,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = ":~# ",
+                    color = fgColor,
+                    fontSize = clampedFontSp.sp,
+                    lineHeight = lineHeightSp,
+                    fontFamily = fontFamily
+                )
+                Box(
+                    modifier = Modifier.size(width = (clampedFontSp * 0.6f).dp, height = (clampedFontSp * 1.15f).dp),
+                    contentAlignment = Alignment.BottomStart
+                ) {
+                    if (blinkVisible) {
+                        when (cursorStyle) {
+                            CursorStyle.BLOCK -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(cursorColor.copy(alpha = 0.8f))
+                                )
+                            }
+                            CursorStyle.UNDERLINE -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(2.5.dp)
+                                        .background(cursorColor)
+                                )
+                            }
+                            CursorStyle.BAR -> {
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.5.dp)
+                                        .height((clampedFontSp * 1.15f).dp)
+                                        .background(cursorColor)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

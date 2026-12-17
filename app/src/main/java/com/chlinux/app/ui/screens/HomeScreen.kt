@@ -53,7 +53,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledTonalButton
@@ -100,7 +99,10 @@ import com.chlinux.app.distro.InstalledDistro
 import com.chlinux.app.distro.VncConfig
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.terminal.ChrootSessionManager
+import com.chlinux.app.terminal.NavBarLabelStyle
 import com.chlinux.app.terminal.PtySession
+import com.chlinux.app.ui.theme.ChLinuxCard
+import com.chlinux.app.ui.theme.LocalUiAppearanceConfig
 import com.chlinux.app.update.AppUpdateChecker
 import com.chlinux.app.update.ReleaseUpdateInfo
 import kotlinx.coroutines.Dispatchers
@@ -139,6 +141,7 @@ fun HomeScreen(
     onEnableTermuxX11: (InstalledDistro) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val uiConfig = LocalUiAppearanceConfig.current
     val context = LocalContext.current
 
     val activeSessions by ChrootSessionManager.sessions.collectAsState()
@@ -191,26 +194,30 @@ fun HomeScreen(
                                 text = "ChLinux",
                                 fontWeight = FontWeight.SemiBold
                             )
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = cs.primaryContainer
-                            ) {
-                                Text(
-                                    text = "ROOT",
-                                    color = cs.onPrimaryContainer,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontFamily = FontFamily.Monospace,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
+                            if (uiConfig.showHomeHeaderMeta) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = cs.primaryContainer
+                                ) {
+                                    Text(
+                                        text = "ROOT",
+                                        color = cs.onPrimaryContainer,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                    )
+                                }
                             }
                         }
-                        Text(
-                            text = "${rootStatus.arch} • Kernel ${rootStatus.kernelVersion.substringBefore('-')}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = cs.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        if (uiConfig.showHomeHeaderMeta) {
+                            Text(
+                                text = "${rootStatus.arch} • Kernel ${rootStatus.kernelVersion.substringBefore('-')}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 },
                 actions = {
@@ -245,21 +252,25 @@ fun HomeScreen(
             }
         },
         bottomBar = {
+            val showLabels = uiConfig.navBarLabelStyle != NavBarLabelStyle.NONE
+            val alwaysShow = uiConfig.navBarLabelStyle == NavBarLabelStyle.ALWAYS
             NavigationBar {
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { onSelectTab(0) },
+                    alwaysShowLabel = alwaysShow,
                     icon = {
                         Icon(
                             imageVector = Icons.Rounded.Dns,
                             contentDescription = "Distros"
                         )
                     },
-                    label = { Text("Distros") }
+                    label = if (showLabels) ({ Text("Distros") }) else null
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = { onSelectTab(1) },
+                    alwaysShowLabel = alwaysShow,
                     icon = {
                         BadgedBox(
                             badge = {
@@ -274,7 +285,7 @@ fun HomeScreen(
                             )
                         }
                     },
-                    label = { Text("VNC") }
+                    label = if (showLabels) ({ Text("VNC") }) else null
                 )
             }
         }
@@ -306,34 +317,36 @@ fun HomeScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Top 3 Summary Stats
-                item(key = "summary_stats") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        SummaryStatCard(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Rounded.Dns,
-                            label = "Distros",
-                            value = "${distros.size}"
-                        )
-                        SummaryStatCard(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Rounded.Storage,
-                            label = "Mounted",
-                            value = "${distros.count { it.isFullyMounted }}/${distros.size}"
-                        )
-                        SummaryStatCard(
-                            modifier = Modifier.weight(1f),
-                            icon = Icons.Rounded.VerifiedUser,
-                            label = "SELinux",
-                            value = rootStatus.selinuxMode.take(10).ifBlank { "OK" }
-                        )
+                if (uiConfig.showHomeStats) {
+                    item(key = "summary_stats") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SummaryStatCard(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Rounded.Dns,
+                                label = "Distros",
+                                value = "${distros.size}"
+                            )
+                            SummaryStatCard(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Rounded.Storage,
+                                label = "Mounted",
+                                value = "${distros.count { it.isFullyMounted }}/${distros.size}"
+                            )
+                            SummaryStatCard(
+                                modifier = Modifier.weight(1f),
+                                icon = Icons.Rounded.VerifiedUser,
+                                label = "SELinux",
+                                value = rootStatus.selinuxMode.take(10).ifBlank { "OK" }
+                            )
+                        }
                     }
                 }
 
                 // Compact Host Resource Monitor Card (RAM, /data Storage, Local IP)
-                if (hostStats != null) {
+                if (uiConfig.showHomeHostMonitor && hostStats != null) {
                     item(key = "host_monitor") {
                         HostResourceMonitorCard(
                             stats = hostStats!!,
@@ -504,6 +517,7 @@ fun HomeScreen(
                         InstalledDistroCard(
                             item = item,
                             activeSessionCount = sessionCountByDistro[item.distro.id] ?: 0,
+                            compact = uiConfig.compactHomeCards,
                             onClick = { onSelectDistro(item.distro) },
                             onQuickMountToggle = { onQuickToggleMount(item) },
                             onQuickOpenTerminal = { onQuickOpenTerminal(item.distro) }
@@ -782,9 +796,9 @@ private fun HostResourceMonitorCard(
     onCopyIp: (String) -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    ElevatedCard(
+    ChLinuxCard(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.elevatedCardColors(containerColor = cs.surfaceContainerLow)
+        containerColor = cs.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -987,9 +1001,9 @@ private fun SummaryStatCard(
     value: String
 ) {
     val cs = MaterialTheme.colorScheme
-    ElevatedCard(
+    ChLinuxCard(
         modifier = modifier,
-        colors = CardDefaults.elevatedCardColors(containerColor = cs.surfaceContainerLow)
+        containerColor = cs.surfaceContainerLow
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Icon(
@@ -1020,6 +1034,7 @@ private fun SummaryStatCard(
 private fun InstalledDistroCard(
     item: DistroOverviewItem,
     activeSessionCount: Int,
+    compact: Boolean = false,
     onClick: () -> Unit,
     onQuickMountToggle: () -> Unit,
     onQuickOpenTerminal: () -> Unit
@@ -1027,32 +1042,37 @@ private fun InstalledDistroCard(
     val cs = MaterialTheme.colorScheme
     val distro = item.distro
 
-    ElevatedCard(
+    ChLinuxCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+            modifier = Modifier.padding(
+                start = if (compact) 12.dp else 14.dp,
+                end = if (compact) 8.dp else 10.dp,
+                top = if (compact) 9.dp else 14.dp,
+                bottom = if (compact) 9.dp else 14.dp
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.small,
                 color = cs.primaryContainer,
-                modifier = Modifier.size(46.dp)
+                modifier = Modifier.size(if (compact) 38.dp else 46.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
                         text = distro.badgeText,
                         color = cs.onPrimaryContainer,
-                        style = MaterialTheme.typography.labelMedium,
+                        style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         fontFamily = FontFamily.Monospace
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(if (compact) 10.dp else 12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -1061,7 +1081,7 @@ private fun InstalledDistroCard(
                 ) {
                     Text(
                         text = distro.name,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (compact) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1097,17 +1117,19 @@ private fun InstalledDistroCard(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = distro.rootfsPath,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant,
-                    fontFamily = FontFamily.Monospace,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (!compact) {
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = distro.rootfsPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(if (compact) 3.dp else 5.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
