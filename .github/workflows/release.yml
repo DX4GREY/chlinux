@@ -39,7 +39,6 @@ jobs:
 
       - name: Configure Gradle for Linux CI runner
         run: |
-          sed -i '/aapt2override/d;/aapt2FromMavenOverride/d' gradle.properties
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
 

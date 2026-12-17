@@ -72,7 +72,6 @@ Get the latest signed APK from [**GitHub Releases**](https://github.com/DX4GREY/
 
 ```bash
 echo "sdk.dir=/path/to/android-sdk" > local.properties
-sed -i '/aapt2override/d;/aapt2FromMavenOverride/d' gradle.properties
 ./gradlew assembleRelease
 ```
 
