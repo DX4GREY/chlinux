@@ -33,6 +33,12 @@ val hasReleaseKeystore = releaseStorePath != null &&
     releaseKeyAlias != null &&
     releaseKeyPass != null
 
+val isTermuxHost = file("/data/data/com.termux/files/usr").exists()
+val forcePrebuiltNative = project.findProperty("chlinux.usePrebuiltNative")
+    ?.toString()
+    ?.equals("true", ignoreCase = true) == true
+val useNativeCmake = !isTermuxHost && !forcePrebuiltNative
+
 android {
     namespace = "com.chlinux.app"
     compileSdk = 34
@@ -48,8 +54,31 @@ android {
             abiFilters += listOf("arm64-v8a")
         }
 
+        if (useNativeCmake) {
+            externalNativeBuild {
+                cmake {
+                    cppFlags += listOf("-std=c++17")
+                    arguments += listOf("-DANDROID_STL=c++_static")
+                }
+            }
+        }
+
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    if (useNativeCmake) {
+        externalNativeBuild {
+            cmake {
+                path = file("src/main/cpp/CMakeLists.txt")
+            }
+        }
+    } else {
+        sourceSets {
+            getByName("main") {
+                jniLibs.srcDir("prebuilt-jniLibs")
+            }
         }
     }
 
