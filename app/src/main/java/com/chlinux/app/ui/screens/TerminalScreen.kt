@@ -40,7 +40,9 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -350,10 +352,38 @@ fun TerminalScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(cs.surfaceContainer)
-            .windowInsetsPadding(WindowInsets.statusBars)
-            .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        // Static full-screen wallpaper anchored to root window bounds so it never shifts or zooms when IME opens
+        if (wallpaperBitmap != null && !showTabGrid && activeSession != null) {
+            Image(
+                bitmap = wallpaperBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Keep status bar & navigation bar areas cleanly framed over the static wallpaper
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .windowInsetsTopHeight(WindowInsets.statusBars)
+                    .background(cs.surfaceContainer)
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .windowInsetsBottomHeight(WindowInsets.navigationBars)
+                    .background(cs.surfaceContainer)
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+        ) {
             // Chrome-Android-style Tab Strip Top Bar
             Surface(
                 color = cs.surfaceContainer,
@@ -763,17 +793,8 @@ fun TerminalScreen(
                         .fillMaxWidth()
                         .weight(1f)
                         .clipToBounds()
-                        .background(Color(colorScheme.bg))
+                        .background(if (wallpaperBitmap != null) Color.Transparent else Color(colorScheme.bg))
                 ) {
-                    if (wallpaperBitmap != null) {
-                        Image(
-                            bitmap = wallpaperBitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
                     AndroidView(
                         modifier = Modifier.fillMaxSize(),
                         factory = { ctx ->
