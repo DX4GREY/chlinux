@@ -42,17 +42,24 @@ jobs:
           echo "sdk.dir=${ANDROID_HOME}" > local.properties
           chmod +x gradlew
 
-      - name: Decode Release Keystore (if configured)
+      - name: Decode Release Keystore (required)
         env:
           KEYSTORE_B64: ${{ secrets.CHLINUX_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.CHLINUX_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.CHLINUX_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.CHLINUX_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/chlinux-release.jks"
-            echo "CHLINUX_KEYSTORE_PATH=${RUNNER_TEMP}/chlinux-release.jks" >> "$GITHUB_ENV"
-            echo "Using persistent ChLinux release keystore."
-          else
-            echo "WARNING: CHLINUX_KEYSTORE_BASE64 secret not set; falling back to debug keystore."
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing required GitHub Release signing secrets (CHLINUX_KEYSTORE_BASE64, CHLINUX_KEYSTORE_PASSWORD, CHLINUX_KEY_ALIAS, CHLINUX_KEY_PASSWORD). Refusing to publish a debug-signed release."
+            exit 1
           fi
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "${RUNNER_TEMP}/chlinux-release.jks"
+          if [ ! -s "${RUNNER_TEMP}/chlinux-release.jks" ]; then
+            echo "::error::Decoded keystore is empty."
+            exit 1
+          fi
+          echo "CHLINUX_KEYSTORE_PATH=${RUNNER_TEMP}/chlinux-release.jks" >> "$GITHUB_ENV"
+          echo "Decoded persistent ChLinux release keystore successfully."
 
       - name: Build Release APK
         env:
@@ -60,6 +67,18 @@ jobs:
           CHLINUX_KEY_ALIAS: ${{ secrets.CHLINUX_KEY_ALIAS }}
           CHLINUX_KEY_PASSWORD: ${{ secrets.CHLINUX_KEY_PASSWORD }}
         run: ./gradlew assembleRelease --no-daemon
+
+      - name: Verify APK Signing Certificate
+        run: |
+          APKSIGNER="${ANDROID_HOME}/build-tools/34.0.0/apksigner"
+          CERT_OUT="$("$APKSIGNER" verify --print-certs app/build/outputs/apk/release/app-release.apk)"
+          echo "$CERT_OUT"
+          EXPECTED_SHA256="8d3fc6dcfbc209789af54b95715a425f4cca73f24b783dbec2f191f2ad9a5328"
+          if ! echo "$CERT_OUT" | grep -qi "$EXPECTED_SHA256"; then
+            echo "::error::APK is NOT signed with the official persistent ChLinux release key ($EXPECTED_SHA256)!"
+            exit 1
+          fi
+          echo "Verified official ChLinux release signing certificate."
 
       - name: Prepare Release Artifacts
         env:
