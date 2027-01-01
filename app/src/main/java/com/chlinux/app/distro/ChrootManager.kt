@@ -446,6 +446,9 @@ CHLINUX_META_EOF
                 if grep -Eq '^[[:space:]]*DownloadUser[[:space:]]*=' "${'$'}PAC_CONF" 2>/dev/null; then
                     NEED_PAC_FIX=1
                 fi
+                if grep -Eq '^[[:space:]]*CheckSpace([[:space:]]|#|${'$'})' "${'$'}PAC_CONF" 2>/dev/null; then
+                    NEED_PAC_FIX=1
+                fi
                 if [ "${'$'}NEED_PAC_FIX" -eq 1 ]; then
                     TMP_PAC="${'$'}PAC_CONF.chlinux.tmp"
                     IN_OPTS=0
@@ -473,6 +476,13 @@ CHLINUX_META_EOF
                                 printf '%s\n' "${'$'}LINE"
                                 ;;
                             "DownloadUser="*|"DownloadUser "*|"DownloadUser$tab"*)
+                                if [ "${'$'}IN_OPTS" -eq 1 ]; then
+                                    printf '#%s\n' "${'$'}LINE"
+                                else
+                                    printf '%s\n' "${'$'}LINE"
+                                fi
+                                ;;
+                            "CheckSpace"|"CheckSpace "*|"CheckSpace$tab"*|"CheckSpace#"*)
                                 if [ "${'$'}IN_OPTS" -eq 1 ]; then
                                     printf '#%s\n' "${'$'}LINE"
                                 else
@@ -2838,6 +2848,54 @@ EOF
 
             emit("Mounting Partitions", "Mounting dev, dev/pts, dev/shm, proc, sys, system, sdcard...", null, "-> Mounting all 7 required chroot partitions...", false, false, null)
             val (mountOk, mountMsg) = mountAll(installed)
+            if (mountOk && installed.packageManager.equals("pacman", ignoreCase = true)) {
+                val keyCheck = RootManager.execFast(
+                    "if [ -x ${sq("$rootfsPath/usr/bin/pacman-key")} ] && [ ! -f ${sq("$rootfsPath/etc/pacman.d/gnupg/trustdb.gpg")} ]; then echo INIT; else echo SKIP; fi"
+                )
+                if (keyCheck.stdout.contains("INIT")) {
+                    cancelToken.throwIfCancelled()
+                    emit("Initializing Keyring", "Setting up Arch Linux pacman keyring...", null, "-> Initializing pacman keyring (pacman-key --init & --populate)...", false, false, null)
+                    val chrootBin = RootManager.cachedChrootBinary
+                    val keyringScript = """
+                        unset LD_PRELOAD LD_LIBRARY_PATH ANDROID_ROOT ANDROID_DATA ANDROID_ASSETS ANDROID_BOOTLOGO BOOTCLASSPATH DEX2OATBOOTCLASSPATH
+                        export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                        export HOME="/root"
+                        export LANG="C.UTF-8"
+                        export TMPDIR="/tmp"
+                        $chrootBin ${sq(rootfsPath)} /bin/sh -c '
+                            pacman-key --init && \
+                            if [ -f /usr/share/pacman/keyrings/archlinuxarm.gpg ]; then
+                                pacman-key --populate archlinuxarm
+                            elif [ -f /usr/share/pacman/keyrings/archlinux.gpg ]; then
+                                pacman-key --populate archlinux
+                            else
+                                pacman-key --populate
+                            fi
+                            RC=${'$'}?
+                            gpgconf --homedir /etc/pacman.d/gnupg --kill all 2>/dev/null || true
+                            exit ${'$'}RC
+                        ' </dev/null
+                    """.trimIndent()
+                    val keyRes = try {
+                        execCancellable(
+                            command = keyringScript,
+                            timeoutMs = 90_000L,
+                            cancelToken = cancelToken
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        com.chlinux.app.root.RootResult(-1, "", t.message ?: t::class.java.simpleName)
+                    }
+                    if (keyRes.isSuccess) {
+                        emit("Initializing Keyring", "Pacman keyring ready", null, "-> Pacman keyring initialized successfully", false, false, null)
+                    } else {
+                        val note = keyRes.combinedOutput.lineSequence().lastOrNull { it.isNotBlank() }?.take(140)
+                            ?: "exit ${keyRes.exitCode}"
+                        emit("Initializing Keyring", "Keyring notice: $note", null, "-> Pacman keyring init skipped/notice: $note", false, false, null)
+                    }
+                }
+            }
             emit(
                 "Installation Complete",
                 if (mountOk) "$displayName is ready!" else "Installed (mount notice: $mountMsg)",
