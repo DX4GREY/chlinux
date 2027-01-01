@@ -237,8 +237,12 @@ data class InstallProgress(
     val logLines: List<String> = emptyList(),
     val isComplete: Boolean = false,
     val isError: Boolean = false,
-    val installedDistro: InstalledDistro? = null
-)
+    val installedDistro: InstalledDistro? = null,
+    val targetName: String = "",
+    val isCancelled: Boolean = false
+) {
+    val isRunning: Boolean get() = !isComplete && !isError && !isCancelled
+}
 
 object DistroCatalog {
     val items: List<DistroCatalogItem> = listOf(

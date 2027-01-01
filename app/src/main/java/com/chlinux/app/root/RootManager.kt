@@ -275,15 +275,25 @@ object RootManager {
     /**
      * Runs a standalone root command in its own process (for long-running operations like tar, du, rm -rf).
      */
-    suspend fun exec(command: String, timeoutMs: Long = 30_000L): RootResult =
+    suspend fun exec(
+        command: String,
+        timeoutMs: Long = 30_000L,
+        onProcessCreated: ((Process) -> Unit)? = null
+    ): RootResult =
         withContext(Dispatchers.IO) {
-            execInternal(buildSuInteractiveArgs(), command, timeoutMs)
+            execInternal(buildSuInteractiveArgs(), command, timeoutMs, onProcessCreated)
         }
 
-    private fun execInternal(suCmd: List<String>, command: String, timeoutMs: Long): RootResult {
+    private fun execInternal(
+        suCmd: List<String>,
+        command: String,
+        timeoutMs: Long,
+        onProcessCreated: ((Process) -> Unit)? = null
+    ): RootResult {
         var process: Process? = null
         return try {
             process = ProcessBuilder(suCmd).start()
+            onProcessCreated?.invoke(process)
 
             val stdoutBuilder = StringBuilder()
             val stderrBuilder = StringBuilder()
@@ -338,6 +348,10 @@ object RootManager {
                 stderr = stderrBuilder.toString()
             )
         } catch (t: Throwable) {
+            if (t is InterruptedException) {
+                process?.destroyForcibly()
+                Thread.currentThread().interrupt()
+            }
             RootResult(-1, "", t.message ?: t::class.java.simpleName)
         } finally {
             process?.destroy()

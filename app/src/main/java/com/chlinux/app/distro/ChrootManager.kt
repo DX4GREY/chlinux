@@ -7,7 +7,10 @@ import com.chlinux.app.root.RootManager
 import com.chlinux.app.terminal.TerminalPrefs
 import com.github.luben.zstd.ZstdInputStream
 import com.github.luben.zstd.ZstdOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +20,7 @@ import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
@@ -421,6 +425,78 @@ CHLINUX_META_EOF
         }
     }
 
+    private fun pacmanHardeningSnippet(root: String): String {
+        val tab = "\t"
+        val etcDir = sq("$root/etc")
+        val mtabPath = sq("$root/etc/mtab")
+        val pacConfPath = sq("$root/etc/pacman.conf")
+        return """
+            if [ -d $etcDir ] && [ ! -e $mtabPath ] && [ ! -L $mtabPath ]; then
+                ln -sf /proc/mounts $mtabPath 2>/dev/null || true
+            fi
+            PAC_CONF=$pacConfPath
+            if [ -f "${'$'}PAC_CONF" ]; then
+                NEED_PAC_FIX=0
+                HAS_DISABLE=0
+                if grep -Eq '^[[:space:]]*DisableSandbox([[:space:]]|#|${'$'})' "${'$'}PAC_CONF" 2>/dev/null; then
+                    HAS_DISABLE=1
+                else
+                    NEED_PAC_FIX=1
+                fi
+                if grep -Eq '^[[:space:]]*DownloadUser[[:space:]]*=' "${'$'}PAC_CONF" 2>/dev/null; then
+                    NEED_PAC_FIX=1
+                fi
+                if [ "${'$'}NEED_PAC_FIX" -eq 1 ]; then
+                    TMP_PAC="${'$'}PAC_CONF.chlinux.tmp"
+                    IN_OPTS=0
+                    INSERTED_DISABLE="${'$'}HAS_DISABLE"
+                    while IFS= read -r LINE || [ -n "${'$'}LINE" ]; do
+                        TRIM="${'$'}LINE"
+                        while :; do
+                            case "${'$'}TRIM" in
+                                " "*) TRIM="${'$'}{TRIM# }" ;;
+                                "$tab"*) TRIM="${'$'}{TRIM#$tab}" ;;
+                                *) break ;;
+                            esac
+                        done
+                        case "${'$'}TRIM" in
+                            "[options]"*)
+                                IN_OPTS=1
+                                printf '%s\n' "${'$'}LINE"
+                                if [ "${'$'}INSERTED_DISABLE" -eq 0 ]; then
+                                    printf 'DisableSandbox\n'
+                                    INSERTED_DISABLE=1
+                                fi
+                                ;;
+                            "["*)
+                                IN_OPTS=0
+                                printf '%s\n' "${'$'}LINE"
+                                ;;
+                            "DownloadUser="*|"DownloadUser "*|"DownloadUser$tab"*)
+                                if [ "${'$'}IN_OPTS" -eq 1 ]; then
+                                    printf '#%s\n' "${'$'}LINE"
+                                else
+                                    printf '%s\n' "${'$'}LINE"
+                                fi
+                                ;;
+                            *)
+                                printf '%s\n' "${'$'}LINE"
+                                ;;
+                        esac
+                    done < "${'$'}PAC_CONF" > "${'$'}TMP_PAC"
+                    if [ "${'$'}INSERTED_DISABLE" -eq 0 ]; then
+                        printf '\n[options]\nDisableSandbox\n' >> "${'$'}TMP_PAC"
+                    fi
+                    if [ -s "${'$'}TMP_PAC" ]; then
+                        mv -f "${'$'}TMP_PAC" "${'$'}PAC_CONF" && chmod 644 "${'$'}PAC_CONF" 2>/dev/null || rm -f "${'$'}TMP_PAC"
+                    else
+                        rm -f "${'$'}TMP_PAC"
+                    fi
+                fi
+            fi
+        """.trimIndent()
+    }
+
     private fun mountSnippetFor(root: String, partition: MountPartition): String {
         val target = "$root/${partition.mountPointRelative}"
         return when (partition) {
@@ -435,10 +511,12 @@ CHLINUX_META_EOF
             MountPartition.DEV_PTS -> """
                 mkdir -p ${sq(target)}
                 if ! grep -Fq " $target " /proc/mounts; then
-                    mount -t devpts -o rw,nosuid,noexec,gid=5,mode=620 devpts ${sq(target)} \
-                        || mount -t devpts devpts ${sq(target)} \
-                        || mount --bind /dev/pts ${sq(target)} \
-                        || mount -o bind /dev/pts ${sq(target)}
+                    if mount --bind /dev/pts ${sq(target)} || mount -o bind /dev/pts ${sq(target)}; then
+                        mount --make-rslave ${sq(target)} 2>/dev/null || mount --make-private ${sq(target)} 2>/dev/null || true
+                    else
+                        mount -t devpts -o rw,nosuid,noexec,gid=5,mode=620 devpts ${sq(target)} \
+                            || mount -t devpts devpts ${sq(target)}
+                    fi
                 fi
             """.trimIndent()
 
@@ -648,6 +726,7 @@ CHLINUX_DNS_EOF
                 fi
                 """.trimIndent()
             )
+            appendLine(pacmanHardeningSnippet(root))
             appendLine("echo '__MOUNTS_START__'")
             appendLine("cat /proc/mounts 2>/dev/null")
             appendLine("echo '__MOUNTS_END__'")
@@ -1029,6 +1108,7 @@ CHLINUX_DNS_EOF
                 if [ -d ${sq("$root/etc/apt/apt.conf.d")} ]; then
                     echo 'APT::Sandbox::User "root";' > ${sq("$root/etc/apt/apt.conf.d/99chlinux")}
                 fi
+${pacmanHardeningSnippet(root)}
                 test -s ${sq(resolv)}
             """.trimIndent()
             RootManager.execFast(cmd).isSuccess
@@ -2076,6 +2156,7 @@ CHLINUX_VNC_SETUP_EOF
         }
 
         val customExports = buildEnvExportLines(distro)
+        val pacmanFix = pacmanHardeningSnippet(root)
 
         return """
             ROOTFS=${sq(root)}
@@ -2100,8 +2181,7 @@ CHLINUX_VNC_SETUP_EOF
             export TMPDIR="/tmp"
             export PULSE_SERVER="unix:/tmp/chlinux-pulse.sock"
             $customExports
-            $execLine
-        """.trimIndent()
+        """.trimIndent() + "\n" + pacmanFix + "\n" + execLine
     }
 
     suspend fun deleteDistro(distro: InstalledDistro): Pair<Boolean, String> =
@@ -2134,13 +2214,52 @@ CHLINUX_VNC_SETUP_EOF
             true to "${distro.name} deleted"
         }
 
+    private class HttpStatusException(val code: Int, message: String) : IOException(message)
+
+    private suspend fun execCancellable(
+        command: String,
+        timeoutMs: Long = 30_000L,
+        cancelToken: InstallCancelToken
+    ): com.chlinux.app.root.RootResult {
+        cancelToken.throwIfCancelled()
+        var unregister: () -> Unit = {}
+        return try {
+            val res = RootManager.exec(
+                command = command,
+                timeoutMs = timeoutMs,
+                onProcessCreated = { proc ->
+                    unregister = cancelToken.registerAbort {
+                        runCatching { proc.destroyForcibly() }
+                    }
+                }
+            )
+            cancelToken.throwIfCancelled()
+            res
+        } finally {
+            unregister()
+        }
+    }
+
+    private fun formatDownloadDetail(downloaded: Long, total: Long, bytesPerSec: Long): String {
+        val base = if (total > 0L) {
+            val pct = ((downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) * 100f).toInt()
+            "${formatBytes(downloaded)} / ${formatBytes(total)} ($pct%)"
+        } else {
+            "${formatBytes(downloaded)} downloaded"
+        }
+        return if (bytesPerSec > 0L) "$base • ${formatBytes(bytesPerSec)}/s" else base
+    }
+
     suspend fun installFromCatalog(
         context: Context,
         item: DistroCatalogItem,
         customName: String,
-        onProgress: (InstallProgress) -> Unit
+        onProgress: (InstallProgress) -> Unit,
+        cancelToken: InstallCancelToken = InstallCancelToken()
     ): InstalledDistro? = withContext(Dispatchers.IO) {
         val logs = mutableListOf<String>()
+        var logsSnapshot: List<String> = emptyList()
+        var targetName = customName.trim().ifBlank { item.name }
         fun emit(
             stage: String,
             detail: String,
@@ -2148,50 +2267,65 @@ CHLINUX_VNC_SETUP_EOF
             log: String? = null,
             complete: Boolean = false,
             error: Boolean = false,
+            cancelled: Boolean = false,
             distro: InstalledDistro? = null
         ) {
-            if (log != null) logs.add(log)
+            if (log != null) {
+                logs.add(log)
+                logsSnapshot = logs.toList()
+            }
             onProgress(
                 InstallProgress(
                     stage = stage,
                     detail = detail,
                     progress = progress,
-                    logLines = logs.toList(),
+                    logLines = logsSnapshot,
                     isComplete = complete,
                     isError = error,
-                    installedDistro = distro
+                    installedDistro = distro,
+                    targetName = targetName,
+                    isCancelled = cancelled
                 )
             )
         }
 
+        var archiveFile: File? = null
         try {
+            cancelToken.throwIfCancelled()
             ensureBaseDir()
             val existing = loadInstalledDistros()
             val displayName = customName.trim().ifBlank { item.name }
+            targetName = displayName
             val id = generateUniqueId(displayName, existing)
             val rootfsPath = "$BASE_DIR/$id"
 
             emit("Resolving Mirror", "Looking up latest ARM64 rootfs for ${item.name}...", null, "-> Resolving latest ARM64 rootfs URL for ${item.name}")
-            val resolvedUrl = resolveDownloadUrl(item.downloadSource)
+            val resolvedUrl = resolveDownloadUrl(item.downloadSource, cancelToken)
+            cancelToken.throwIfCancelled()
             emit("Downloading RootFS", resolvedUrl.substringAfterLast('/'), 0f, "-> URL: $resolvedUrl")
 
-            val fileName = resolvedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "$id-rootfs.tar.gz" }
+            val rawFileName = resolvedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "$id-rootfs.tar.gz" }
             val cacheDir = File(context.cacheDir, "chlinux_dl").apply { mkdirs() }
-            val archiveFile = File(cacheDir, fileName)
+            val tempFile = File(cacheDir, "${id}_$rawFileName")
+            archiveFile = tempFile
 
-            downloadFileWithProgress(resolvedUrl, archiveFile) { downloaded, total ->
-                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                val detail = if (total > 0L) {
-                    "${formatBytes(downloaded)} / ${formatBytes(total)} (${((frac ?: 0f) * 100).toInt()}%)"
-                } else {
-                    "${formatBytes(downloaded)} downloaded"
+            downloadFileWithProgress(
+                urlStr = resolvedUrl,
+                destFile = tempFile,
+                cancelToken = cancelToken,
+                onRetryNotice = { notice ->
+                    emit("Reconnecting", notice, null, "-> $notice")
+                },
+                onProgress = { downloaded, total, bytesPerSec ->
+                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    val detail = formatDownloadDetail(downloaded, total, bytesPerSec)
+                    emit("Downloading RootFS", detail, frac)
                 }
-                emit("Downloading RootFS", detail, frac)
-            }
-            emit("Downloading RootFS", "Download complete (${formatBytes(archiveFile.length())})", 1f, "-> Downloaded ${formatBytes(archiveFile.length())}")
+            )
+            emit("Downloading RootFS", "Download complete (${formatBytes(tempFile.length())})", 1f, "-> Downloaded ${formatBytes(tempFile.length())}")
 
-            val installed = extractAndBootstrap(
-                archiveFile = archiveFile,
+            extractAndBootstrap(
+                archiveFile = tempFile,
                 id = id,
                 displayName = displayName,
                 distroType = item.id,
@@ -2201,20 +2335,41 @@ CHLINUX_VNC_SETUP_EOF
                 packageManager = item.packageManager,
                 badgeText = item.badgeText,
                 accentColorHex = item.accentColorHex,
-                emit = ::emit
+                cancelToken = cancelToken,
+                emit = { stage, detail, prog, log, complete, error, distro ->
+                    emit(stage, detail, prog, log, complete, error, false, distro)
+                }
             )
-
-            archiveFile.delete()
-            installed
-        } catch (t: Throwable) {
+        } catch (_: CancellationException) {
             emit(
-                "Installation Failed",
-                t.message ?: t::class.java.simpleName,
+                "Installation Cancelled",
+                "Cancelled by user",
                 null,
-                "!! ERROR: ${t.message ?: t::class.java.simpleName}",
-                error = true
+                "-> Installation cancelled by user",
+                cancelled = true
             )
             null
+        } catch (t: Throwable) {
+            if (cancelToken.isCancelled) {
+                emit(
+                    "Installation Cancelled",
+                    "Cancelled by user",
+                    null,
+                    "-> Installation cancelled by user",
+                    cancelled = true
+                )
+            } else {
+                emit(
+                    "Installation Failed",
+                    t.message ?: t::class.java.simpleName,
+                    null,
+                    "!! ERROR: ${t.message ?: t::class.java.simpleName}",
+                    error = true
+                )
+            }
+            null
+        } finally {
+            runCatching { archiveFile?.delete() }
         }
     }
 
@@ -2239,9 +2394,14 @@ CHLINUX_VNC_SETUP_EOF
         uri: Uri,
         fileNameHint: String,
         customName: String,
-        onProgress: (InstallProgress) -> Unit
+        onProgress: (InstallProgress) -> Unit,
+        cancelToken: InstallCancelToken = InstallCancelToken()
     ): InstalledDistro? = withContext(Dispatchers.IO) {
         val logs = mutableListOf<String>()
+        var logsSnapshot: List<String> = emptyList()
+        var targetName = customName.trim().ifBlank {
+            RootfsInstallRequest.stripArchiveSuffix(fileNameHint).ifBlank { "Custom Linux" }
+        }
         fun emit(
             stage: String,
             detail: String,
@@ -2249,39 +2409,38 @@ CHLINUX_VNC_SETUP_EOF
             log: String? = null,
             complete: Boolean = false,
             error: Boolean = false,
+            cancelled: Boolean = false,
             distro: InstalledDistro? = null
         ) {
-            if (log != null) logs.add(log)
+            if (log != null) {
+                logs.add(log)
+                logsSnapshot = logs.toList()
+            }
             onProgress(
                 InstallProgress(
                     stage = stage,
                     detail = detail,
                     progress = progress,
-                    logLines = logs.toList(),
+                    logLines = logsSnapshot,
                     isComplete = complete,
                     isError = error,
-                    installedDistro = distro
+                    installedDistro = distro,
+                    targetName = targetName,
+                    isCancelled = cancelled
                 )
             )
         }
 
         var tempArchive: File? = null
         try {
+            cancelToken.throwIfCancelled()
             ensureBaseDir()
             val fileName = fileNameHint.trim().ifBlank { resolveDisplayNameFromUri(context, uri) }
             val existing = loadInstalledDistros()
             val displayName = customName.trim().ifBlank {
-                fileName
-                    .removeSuffix(".tar.zst")
-                    .removeSuffix(".tar.xz")
-                    .removeSuffix(".tar.gz")
-                    .removeSuffix(".tar.bz2")
-                    .removeSuffix(".tgz")
-                    .removeSuffix(".txz")
-                    .removeSuffix(".tzst")
-                    .removeSuffix(".tar")
-                    .ifBlank { "Custom Linux" }
+                RootfsInstallRequest.stripArchiveSuffix(fileName).ifBlank { "Custom Linux" }
             }
+            targetName = displayName
             val id = generateUniqueId(displayName, existing)
             val rootfsPath = "$BASE_DIR/$id"
 
@@ -2297,41 +2456,51 @@ CHLINUX_VNC_SETUP_EOF
             }
 
             val cacheDir = File(context.cacheDir, "chlinux_dl").apply { mkdirs() }
-            val destFile = File(cacheDir, fileName)
+            val destFile = File(cacheDir, "${id}_$fileName")
             tempArchive = destFile
 
             emit("Reading Selected Archive", fileName, 0f, "-> Copying picked archive: $fileName")
             val inputStream = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Cannot open selected file")
 
+            val unregisterClose = cancelToken.registerAbort {
+                runCatching { inputStream.close() }
+            }
+
             var copied = 0L
             var lastEmit = 0L
-            BufferedInputStream(inputStream, 65536).use { input ->
-                FileOutputStream(destFile).use { output ->
-                    val buf = ByteArray(65536)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        output.write(buf, 0, n)
-                        copied += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmit >= 150L) {
-                            lastEmit = now
-                            val frac = if (totalBytes > 0L) (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
-                            val detail = if (totalBytes > 0L) {
-                                "${formatBytes(copied)} / ${formatBytes(totalBytes)}"
-                            } else {
-                                "${formatBytes(copied)} copied"
+            try {
+                BufferedInputStream(inputStream, 131072).use { input ->
+                    BufferedOutputStream(FileOutputStream(destFile), 262144).use { output ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            cancelToken.throwIfCancelled()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            copied += n
+                            val now = System.currentTimeMillis()
+                            if (now - lastEmit >= 350L) {
+                                lastEmit = now
+                                val frac = if (totalBytes > 0L) (copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f) else null
+                                val detail = if (totalBytes > 0L) {
+                                    "${formatBytes(copied)} / ${formatBytes(totalBytes)}"
+                                } else {
+                                    "${formatBytes(copied)} copied"
+                                }
+                                emit("Reading Selected Archive", detail, frac)
                             }
-                            emit("Reading Selected Archive", detail, frac)
                         }
+                        output.flush()
                     }
-                    output.flush()
                 }
+            } finally {
+                unregisterClose()
             }
+            cancelToken.throwIfCancelled()
             emit("Reading Selected Archive", "Ready (${formatBytes(destFile.length())})", 1f, "-> Copied ${formatBytes(destFile.length())}")
 
-            val installed = extractAndBootstrap(
+            extractAndBootstrap(
                 archiveFile = destFile,
                 id = id,
                 displayName = displayName,
@@ -2342,20 +2511,41 @@ CHLINUX_VNC_SETUP_EOF
                 packageManager = "unknown",
                 badgeText = "CUS",
                 accentColorHex = 0xFF10B981,
-                emit = ::emit
+                cancelToken = cancelToken,
+                emit = { stage, detail, prog, log, complete, error, distro ->
+                    emit(stage, detail, prog, log, complete, error, false, distro)
+                }
             )
-            destFile.delete()
-            installed
-        } catch (t: Throwable) {
-            tempArchive?.delete()
+        } catch (_: CancellationException) {
             emit(
-                "Installation Failed",
-                t.message ?: t::class.java.simpleName,
+                "Installation Cancelled",
+                "Cancelled by user",
                 null,
-                "!! ERROR: ${t.message ?: t::class.java.simpleName}",
-                error = true
+                "-> Installation cancelled by user",
+                cancelled = true
             )
             null
+        } catch (t: Throwable) {
+            if (cancelToken.isCancelled) {
+                emit(
+                    "Installation Cancelled",
+                    "Cancelled by user",
+                    null,
+                    "-> Installation cancelled by user",
+                    cancelled = true
+                )
+            } else {
+                emit(
+                    "Installation Failed",
+                    t.message ?: t::class.java.simpleName,
+                    null,
+                    "!! ERROR: ${t.message ?: t::class.java.simpleName}",
+                    error = true
+                )
+            }
+            null
+        } finally {
+            runCatching { tempArchive?.delete() }
         }
     }
 
@@ -2363,9 +2553,12 @@ CHLINUX_VNC_SETUP_EOF
         context: Context,
         sourcePathOrUrl: String,
         customName: String,
-        onProgress: (InstallProgress) -> Unit
+        onProgress: (InstallProgress) -> Unit,
+        cancelToken: InstallCancelToken = InstallCancelToken()
     ): InstalledDistro? = withContext(Dispatchers.IO) {
         val logs = mutableListOf<String>()
+        var logsSnapshot: List<String> = emptyList()
+        var targetName = customName.trim().ifBlank { "Custom Linux" }
         fun emit(
             stage: String,
             detail: String,
@@ -2373,62 +2566,76 @@ CHLINUX_VNC_SETUP_EOF
             log: String? = null,
             complete: Boolean = false,
             error: Boolean = false,
+            cancelled: Boolean = false,
             distro: InstalledDistro? = null
         ) {
-            if (log != null) logs.add(log)
+            if (log != null) {
+                logs.add(log)
+                logsSnapshot = logs.toList()
+            }
             onProgress(
                 InstallProgress(
                     stage = stage,
                     detail = detail,
                     progress = progress,
-                    logLines = logs.toList(),
+                    logLines = logsSnapshot,
                     isComplete = complete,
                     isError = error,
-                    installedDistro = distro
+                    installedDistro = distro,
+                    targetName = targetName,
+                    isCancelled = cancelled
                 )
             )
         }
 
+        var archiveFile: File? = null
+        var deleteAfter = false
         try {
+            cancelToken.throwIfCancelled()
             ensureBaseDir()
             val trimmed = sourcePathOrUrl.trim()
             if (trimmed.isBlank()) throw IllegalArgumentException("Local file path or URL cannot be empty")
 
             val existing = loadInstalledDistros()
             val displayName = customName.trim().ifBlank { "Custom Linux" }
+            targetName = displayName
             val id = generateUniqueId(displayName, existing)
             val rootfsPath = "$BASE_DIR/$id"
 
-            val archiveFile: File
-            var deleteAfter = false
-
+            val resolvedArchive: File
             if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) {
                 emit("Downloading RootFS", trimmed, 0f, "-> Downloading custom URL: $trimmed")
-                val fileName = trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "$id-rootfs.tar.gz" }
+                val rawFileName = trimmed.substringAfterLast('/').substringBefore('?').ifBlank { "$id-rootfs.tar.gz" }
                 val cacheDir = File(context.cacheDir, "chlinux_dl").apply { mkdirs() }
-                archiveFile = File(cacheDir, fileName)
+                resolvedArchive = File(cacheDir, "${id}_$rawFileName")
+                archiveFile = resolvedArchive
                 deleteAfter = true
-                downloadFileWithProgress(trimmed, archiveFile) { downloaded, total ->
-                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
-                    val detail = if (total > 0L) {
-                        "${formatBytes(downloaded)} / ${formatBytes(total)}"
-                    } else {
-                        "${formatBytes(downloaded)} downloaded"
+                downloadFileWithProgress(
+                    urlStr = trimmed,
+                    destFile = resolvedArchive,
+                    cancelToken = cancelToken,
+                    onRetryNotice = { notice ->
+                        emit("Reconnecting", notice, null, "-> $notice")
+                    },
+                    onProgress = { downloaded, total, bytesPerSec ->
+                        val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                        val detail = formatDownloadDetail(downloaded, total, bytesPerSec)
+                        emit("Downloading RootFS", detail, frac)
                     }
-                    emit("Downloading RootFS", detail, frac)
-                }
-                emit("Downloading RootFS", "Download complete (${formatBytes(archiveFile.length())})", 1f, "-> Download complete")
+                )
+                emit("Downloading RootFS", "Download complete (${formatBytes(resolvedArchive.length())})", 1f, "-> Download complete")
             } else {
                 emit("Checking Local Archive", trimmed, null, "-> Checking local rootfs file: $trimmed")
                 val checkRes = RootManager.execFast("test -f ${sq(trimmed)} && echo OK || echo MISSING")
                 if (!checkRes.stdout.contains("OK")) {
                     throw IllegalArgumentException("RootFS archive not found: $trimmed")
                 }
-                archiveFile = File(trimmed)
+                resolvedArchive = File(trimmed)
+                archiveFile = resolvedArchive
             }
 
-            val installed = extractAndBootstrap(
-                archiveFile = archiveFile,
+            extractAndBootstrap(
+                archiveFile = resolvedArchive,
                 id = id,
                 displayName = displayName,
                 distroType = "custom",
@@ -2438,20 +2645,43 @@ CHLINUX_VNC_SETUP_EOF
                 packageManager = "unknown",
                 badgeText = "CUS",
                 accentColorHex = 0xFF10B981,
-                emit = ::emit
+                cancelToken = cancelToken,
+                emit = { stage, detail, prog, log, complete, error, distro ->
+                    emit(stage, detail, prog, log, complete, error, false, distro)
+                }
             )
-
-            if (deleteAfter) archiveFile.delete()
-            installed
-        } catch (t: Throwable) {
+        } catch (_: CancellationException) {
             emit(
-                "Installation Failed",
-                t.message ?: t::class.java.simpleName,
+                "Installation Cancelled",
+                "Cancelled by user",
                 null,
-                "!! ERROR: ${t.message ?: t::class.java.simpleName}",
-                error = true
+                "-> Installation cancelled by user",
+                cancelled = true
             )
             null
+        } catch (t: Throwable) {
+            if (cancelToken.isCancelled) {
+                emit(
+                    "Installation Cancelled",
+                    "Cancelled by user",
+                    null,
+                    "-> Installation cancelled by user",
+                    cancelled = true
+                )
+            } else {
+                emit(
+                    "Installation Failed",
+                    t.message ?: t::class.java.simpleName,
+                    null,
+                    "!! ERROR: ${t.message ?: t::class.java.simpleName}",
+                    error = true
+                )
+            }
+            null
+        } finally {
+            if (deleteAfter) {
+                runCatching { archiveFile?.delete() }
+            }
         }
     }
 
@@ -2466,148 +2696,172 @@ CHLINUX_VNC_SETUP_EOF
         packageManager: String,
         badgeText: String,
         accentColorHex: Long,
+        cancelToken: InstallCancelToken,
         emit: (String, String, Float?, String?, Boolean, Boolean, InstalledDistro?) -> Unit
     ): InstalledDistro {
-        emit("Preparing Directory", rootfsPath, null, "-> Creating rootfs directory: $rootfsPath", false, false, null)
-        val mkRes = RootManager.exec("rm -rf ${sq(rootfsPath)} && mkdir -p ${sq(rootfsPath)} && chmod 755 ${sq(rootfsPath)}")
-        if (!mkRes.isSuccess) {
-            throw RuntimeException("Failed to create rootfs directory: ${mkRes.combinedOutput}")
-        }
+        var rootfsDirCreated = false
+        var rootfsRegistered = false
+        try {
+            cancelToken.throwIfCancelled()
+            emit("Preparing Directory", rootfsPath, null, "-> Creating rootfs directory: $rootfsPath", false, false, null)
+            rootfsDirCreated = true
+            val mkRes = execCancellable(
+                command = "rm -rf ${sq(rootfsPath)} && mkdir -p ${sq(rootfsPath)} && chmod 755 ${sq(rootfsPath)}",
+                timeoutMs = 30_000L,
+                cancelToken = cancelToken
+            )
+            if (!mkRes.isSuccess) {
+                throw RuntimeException("Failed to create rootfs directory: ${mkRes.combinedOutput}")
+            }
 
-        emit("Extracting RootFS", "Extracting Linux archive with root permissions...", null, "-> Extracting ${archiveFile.name} into $rootfsPath", false, false, null)
-        extractArchiveAsRoot(archiveFile, rootfsPath) { line ->
-            emit("Extracting RootFS", line, null, "   $line", false, false, null)
-        }
+            cancelToken.throwIfCancelled()
+            emit("Extracting RootFS", "Extracting Linux archive with root permissions...", null, "-> Extracting ${archiveFile.name} into $rootfsPath", false, false, null)
+            extractArchiveAsRoot(archiveFile, rootfsPath, cancelToken) { line ->
+                emit("Extracting RootFS", line, null, "   $line", false, false, null)
+            }
 
-        val flattenScript = """
-            if [ ! -d ${sq("$rootfsPath/bin")} ] && [ ! -d ${sq("$rootfsPath/usr")} ] && [ ! -d ${sq("$rootfsPath/etc")} ]; then
-                SUB=""
-                COUNT=0
-                for d in ${sq(rootfsPath)}/*; do
-                    [ -d "${'$'}d" ] || continue
-                    COUNT=$((COUNT + 1))
-                    SUB="${'$'}d"
-                done
-                if [ "${'$'}COUNT" -eq 1 ] && [ -n "${'$'}SUB" ]; then
-                    if [ -d "${'$'}SUB/etc" ] || [ -d "${'$'}SUB/usr" ] || [ -d "${'$'}SUB/bin" ]; then
-                        mv "${'$'}SUB"/* "${'$'}SUB"/.[!.]* ${sq(rootfsPath)}/ 2>/dev/null || true
-                        rmdir "${'$'}SUB" 2>/dev/null || true
-                        echo "FLATTENED:${'$'}SUB"
+            cancelToken.throwIfCancelled()
+            val flattenScript = """
+                if [ ! -d ${sq("$rootfsPath/bin")} ] && [ ! -d ${sq("$rootfsPath/usr")} ] && [ ! -d ${sq("$rootfsPath/etc")} ]; then
+                    SUB=""
+                    COUNT=0
+                    for d in ${sq(rootfsPath)}/*; do
+                        [ -d "${'$'}d" ] || continue
+                        COUNT=$((COUNT + 1))
+                        SUB="${'$'}d"
+                    done
+                    if [ "${'$'}COUNT" -eq 1 ] && [ -n "${'$'}SUB" ]; then
+                        if [ -d "${'$'}SUB/etc" ] || [ -d "${'$'}SUB/usr" ] || [ -d "${'$'}SUB/bin" ]; then
+                            mv "${'$'}SUB"/* "${'$'}SUB"/.[!.]* ${sq(rootfsPath)}/ 2>/dev/null || true
+                            rmdir "${'$'}SUB" 2>/dev/null || true
+                            echo "FLATTENED:${'$'}SUB"
+                        fi
                     fi
                 fi
-            fi
-        """.trimIndent()
-        val flatRes = RootManager.execFast(flattenScript)
-        if (flatRes.stdout.contains("FLATTENED:")) {
-            emit("Preparing RootFS", "Normalized nested rootfs layout...", null, "-> Flattened nested rootfs directory", false, false, null)
-        }
+            """.trimIndent()
+            val flatRes = RootManager.execFast(flattenScript)
+            if (flatRes.stdout.contains("FLATTENED:")) {
+                emit("Preparing RootFS", "Normalized nested rootfs layout...", null, "-> Flattened nested rootfs directory", false, false, null)
+            }
 
-        val defaultDnsContent = TerminalPrefs.cachedDefaultDns
-            .split(',', ' ', '\n')
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-            .joinToString("\n") { "nameserver $it" }
-            .ifBlank { "nameserver 8.8.8.8\nnameserver 1.1.1.1" }
+            cancelToken.throwIfCancelled()
+            val defaultDnsContent = TerminalPrefs.cachedDefaultDns
+                .split(',', ' ', '\n')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .joinToString("\n") { "nameserver $it" }
+                .ifBlank { "nameserver 8.8.8.8\nnameserver 1.1.1.1" }
 
-        emit("Configuring System", "Setting up mountpoints (including /dev/shm tmpfs), DNS, hosts, and Android network groups...", null, "-> Configuring mountpoints (dev, dev/pts, dev/shm, proc, sys, system, sdcard) & DNS", false, false, null)
-        val bootstrapScript = """
-            ROOT=${sq(rootfsPath)}
-            mkdir -p "${'$'}ROOT/dev" "${'$'}ROOT/dev/pts" "${'$'}ROOT/dev/shm" "${'$'}ROOT/proc" "${'$'}ROOT/sys" "${'$'}ROOT/system" "${'$'}ROOT/sdcard" "${'$'}ROOT/tmp" "${'$'}ROOT/root" "${'$'}ROOT/etc"
-            chmod 1777 "${'$'}ROOT/tmp" "${'$'}ROOT/dev/shm"
+            emit("Configuring System", "Setting up mountpoints (including /dev/shm tmpfs), DNS, hosts, and Android network groups...", null, "-> Configuring mountpoints (dev, dev/pts, dev/shm, proc, sys, system, sdcard) & DNS", false, false, null)
+            val bootstrapScript = """
+                ROOT=${sq(rootfsPath)}
+                mkdir -p "${'$'}ROOT/dev" "${'$'}ROOT/dev/pts" "${'$'}ROOT/dev/shm" "${'$'}ROOT/proc" "${'$'}ROOT/sys" "${'$'}ROOT/system" "${'$'}ROOT/sdcard" "${'$'}ROOT/tmp" "${'$'}ROOT/root" "${'$'}ROOT/etc"
+                chmod 1777 "${'$'}ROOT/tmp" "${'$'}ROOT/dev/shm"
 
-            rm -f "${'$'}ROOT/etc/resolv.conf"
-            cat <<'EOF' > "${'$'}ROOT/etc/resolv.conf"
+                rm -f "${'$'}ROOT/etc/resolv.conf"
+                cat <<'EOF' > "${'$'}ROOT/etc/resolv.conf"
 $defaultDnsContent
 EOF
-            chmod 644 "${'$'}ROOT/etc/resolv.conf"
+                chmod 644 "${'$'}ROOT/etc/resolv.conf"
 
-            if ! grep -q "127.0.0.1" "${'$'}ROOT/etc/hosts" 2>/dev/null; then
-                cat <<'EOF' > "${'$'}ROOT/etc/hosts"
+                if ! grep -q "127.0.0.1" "${'$'}ROOT/etc/hosts" 2>/dev/null; then
+                    cat <<'EOF' > "${'$'}ROOT/etc/hosts"
 127.0.0.1 localhost $id
 ::1 localhost ip6-localhost ip6-loopback
 EOF
-            fi
-
-            echo ${sq(id)} > "${'$'}ROOT/etc/hostname"
-
-            if [ -f "${'$'}ROOT/etc/group" ]; then
-                grep -q '^aid_inet:' "${'$'}ROOT/etc/group" || echo 'aid_inet:x:3003:root' >> "${'$'}ROOT/etc/group"
-                grep -q '^aid_net_raw:' "${'$'}ROOT/etc/group" || echo 'aid_net_raw:x:3004:root' >> "${'$'}ROOT/etc/group"
-                grep -q '^aid_net_admin:' "${'$'}ROOT/etc/group" || echo 'aid_net_admin:x:3005:root' >> "${'$'}ROOT/etc/group"
-            fi
-
-            if [ -d "${'$'}ROOT/etc/apt/apt.conf.d" ]; then
-                echo 'APT::Sandbox::User "root";' > "${'$'}ROOT/etc/apt/apt.conf.d/99chlinux"
-            fi
-
-            SHELL_FOUND=""
-            for s in ${sq(defaultShell)} /bin/bash /usr/bin/bash /bin/zsh /bin/ash /bin/sh; do
-                if [ -x "${'$'}ROOT${'$'}s" ]; then
-                    SHELL_FOUND="${'$'}s"
-                    break
                 fi
-            done
-            echo "DETECTED_SHELL=${'$'}SHELL_FOUND"
-            PM_FOUND=""
-            if [ -x "${'$'}ROOT/usr/bin/apt-get" ]; then PM_FOUND="apt"
-            elif [ -x "${'$'}ROOT/sbin/apk" ] || [ -x "${'$'}ROOT/usr/bin/apk" ]; then PM_FOUND="apk"
-            elif [ -x "${'$'}ROOT/usr/bin/pacman" ]; then PM_FOUND="pacman"
-            elif [ -x "${'$'}ROOT/usr/bin/xbps-install" ]; then PM_FOUND="xbps"
-            elif [ -x "${'$'}ROOT/usr/bin/dnf" ]; then PM_FOUND="dnf"
-            elif [ -x "${'$'}ROOT/usr/bin/zypper" ]; then PM_FOUND="zypper"
-            fi
-            echo "DETECTED_PM=${'$'}PM_FOUND"
-        """.trimIndent()
-        val bootRes = RootManager.execFast(bootstrapScript)
-        val detectedShell = bootRes.stdout.lineSequence()
-            .firstOrNull { it.startsWith("DETECTED_SHELL=") }
-            ?.substringAfter("DETECTED_SHELL=")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: defaultShell
-        val detectedPm = bootRes.stdout.lineSequence()
-            .firstOrNull { it.startsWith("DETECTED_PM=") }
-            ?.substringAfter("DETECTED_PM=")
-            ?.trim()
-            ?.takeIf { it.isNotBlank() }
-            ?: packageManager
 
-        val installed = InstalledDistro(
-            id = id,
-            name = displayName,
-            distroType = distroType,
-            version = version,
-            rootfsPath = rootfsPath,
-            arch = "aarch64",
-            defaultShell = detectedShell,
-            defaultUser = "root",
-            packageManager = if (packageManager.equals("unknown", ignoreCase = true)) detectedPm else packageManager,
-            badgeText = badgeText,
-            accentColorHex = accentColorHex,
-            installedAt = System.currentTimeMillis(),
-            vncConfig = VncConfig(resolution = TerminalPrefs.cachedVncDefaultResolution)
-        )
+                echo ${sq(id)} > "${'$'}ROOT/etc/hostname"
 
-        val updatedList = loadInstalledDistros() + installed
-        saveInstalledDistros(updatedList)
+                if [ -f "${'$'}ROOT/etc/group" ]; then
+                    grep -q '^aid_inet:' "${'$'}ROOT/etc/group" || echo 'aid_inet:x:3003:root' >> "${'$'}ROOT/etc/group"
+                    grep -q '^aid_net_raw:' "${'$'}ROOT/etc/group" || echo 'aid_net_raw:x:3004:root' >> "${'$'}ROOT/etc/group"
+                    grep -q '^aid_net_admin:' "${'$'}ROOT/etc/group" || echo 'aid_net_admin:x:3005:root' >> "${'$'}ROOT/etc/group"
+                fi
 
-        emit("Mounting Partitions", "Mounting dev, dev/pts, dev/shm, proc, sys, system, sdcard...", null, "-> Mounting all 7 required chroot partitions...", false, false, null)
-        val (mountOk, mountMsg) = mountAll(installed)
-        emit(
-            "Installation Complete",
-            if (mountOk) "$displayName is ready!" else "Installed (mount notice: $mountMsg)",
-            1f,
-            if (mountOk) "-> All 7 partitions mounted successfully!" else "-> Installed with mount notice: $mountMsg",
-            true,
-            false,
-            installed
-        )
-        return installed
+                if [ -d "${'$'}ROOT/etc/apt/apt.conf.d" ]; then
+                    echo 'APT::Sandbox::User "root";' > "${'$'}ROOT/etc/apt/apt.conf.d/99chlinux"
+                fi
+
+                SHELL_FOUND=""
+                for s in ${sq(defaultShell)} /bin/bash /usr/bin/bash /bin/zsh /bin/ash /bin/sh; do
+                    if [ -x "${'$'}ROOT${'$'}s" ]; then
+                        SHELL_FOUND="${'$'}s"
+                        break
+                    fi
+                done
+                echo "DETECTED_SHELL=${'$'}SHELL_FOUND"
+                PM_FOUND=""
+                if [ -x "${'$'}ROOT/usr/bin/apt-get" ]; then PM_FOUND="apt"
+                elif [ -x "${'$'}ROOT/sbin/apk" ] || [ -x "${'$'}ROOT/usr/bin/apk" ]; then PM_FOUND="apk"
+                elif [ -x "${'$'}ROOT/usr/bin/pacman" ]; then PM_FOUND="pacman"
+                elif [ -x "${'$'}ROOT/usr/bin/xbps-install" ]; then PM_FOUND="xbps"
+                elif [ -x "${'$'}ROOT/usr/bin/dnf" ]; then PM_FOUND="dnf"
+                elif [ -x "${'$'}ROOT/usr/bin/zypper" ]; then PM_FOUND="zypper"
+                fi
+                echo "DETECTED_PM=${'$'}PM_FOUND"
+            """.trimIndent() + "\n" + pacmanHardeningSnippet(rootfsPath)
+            val bootRes = RootManager.execFast(bootstrapScript)
+            cancelToken.throwIfCancelled()
+            val detectedShell = bootRes.stdout.lineSequence()
+                .firstOrNull { it.startsWith("DETECTED_SHELL=") }
+                ?.substringAfter("DETECTED_SHELL=")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: defaultShell
+            val detectedPm = bootRes.stdout.lineSequence()
+                .firstOrNull { it.startsWith("DETECTED_PM=") }
+                ?.substringAfter("DETECTED_PM=")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: packageManager
+
+            val installed = InstalledDistro(
+                id = id,
+                name = displayName,
+                distroType = distroType,
+                version = version,
+                rootfsPath = rootfsPath,
+                arch = "aarch64",
+                defaultShell = detectedShell,
+                defaultUser = "root",
+                packageManager = if (packageManager.equals("unknown", ignoreCase = true)) detectedPm else packageManager,
+                badgeText = badgeText,
+                accentColorHex = accentColorHex,
+                installedAt = System.currentTimeMillis(),
+                vncConfig = VncConfig(resolution = TerminalPrefs.cachedVncDefaultResolution)
+            )
+
+            val updatedList = loadInstalledDistros() + installed
+            saveInstalledDistros(updatedList)
+            rootfsRegistered = true
+
+            emit("Mounting Partitions", "Mounting dev, dev/pts, dev/shm, proc, sys, system, sdcard...", null, "-> Mounting all 7 required chroot partitions...", false, false, null)
+            val (mountOk, mountMsg) = mountAll(installed)
+            emit(
+                "Installation Complete",
+                if (mountOk) "$displayName is ready!" else "Installed (mount notice: $mountMsg)",
+                1f,
+                if (mountOk) "-> All 7 partitions mounted successfully!" else "-> Installed with mount notice: $mountMsg",
+                true,
+                false,
+                installed
+            )
+            return installed
+        } catch (t: Throwable) {
+            if (rootfsDirCreated && !rootfsRegistered) {
+                withContext(NonCancellable) {
+                    runCatching { RootManager.exec("rm -rf ${sq(rootfsPath)}", timeoutMs = 30_000L) }
+                }
+            }
+            throw t
+        }
     }
 
     private suspend fun extractArchiveAsRoot(
         archiveFile: File,
         rootfsPath: String,
+        cancelToken: InstallCancelToken,
         onStatus: (String) -> Unit
     ) {
         val lower = archiveFile.name.lowercase(Locale.US)
@@ -2631,9 +2885,10 @@ EOF
             when {
                 nativeZstd.contains("SYS_ZSTD") -> {
                     onStatus("Extracting .tar.zst via system zstd + tar...")
-                    val res = RootManager.exec(
-                        "zstd -dc ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
-                        timeoutMs = 300_000L
+                    val res = execCancellable(
+                        command = "zstd -dc ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L,
+                        cancelToken = cancelToken
                     )
                     if (res.isSuccess) return
                     onStatus("System zstd failed (${res.exitCode}), falling back to built-in Zstd...")
@@ -2641,9 +2896,10 @@ EOF
 
                 nativeZstd.contains("SYS_ZSTDCAT") -> {
                     onStatus("Extracting .tar.zst via zstdcat + tar...")
-                    val res = RootManager.exec(
-                        "zstdcat ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
-                        timeoutMs = 300_000L
+                    val res = execCancellable(
+                        command = "zstdcat ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L,
+                        cancelToken = cancelToken
                     )
                     if (res.isSuccess) return
                     onStatus("zstdcat failed (${res.exitCode}), falling back to built-in Zstd...")
@@ -2655,7 +2911,8 @@ EOF
                 archiveFile = archiveFile,
                 decompressWrapper = { raw -> ZstdInputStream(raw) },
                 tarBin = tarBin,
-                rootfsPath = rootfsPath
+                rootfsPath = rootfsPath,
+                cancelToken = cancelToken
             )
             return
         }
@@ -2676,9 +2933,10 @@ EOF
             when {
                 nativeTest.contains("BB_XZ") && bb != null -> {
                     onStatus("Extracting .tar.xz via BusyBox xzcat + tar...")
-                    val res = RootManager.exec(
-                        "$bb xzcat ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
-                        timeoutMs = 300_000L
+                    val res = execCancellable(
+                        command = "$bb xzcat ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L,
+                        cancelToken = cancelToken
                     )
                     if (res.isSuccess) return
                     onStatus("BusyBox xzcat failed (${res.exitCode}), falling back to pure-Java XZ...")
@@ -2686,9 +2944,10 @@ EOF
 
                 nativeTest.contains("SYS_XZ") -> {
                     onStatus("Extracting .tar.xz via xz + tar...")
-                    val res = RootManager.exec(
-                        "xz -dc ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
-                        timeoutMs = 300_000L
+                    val res = execCancellable(
+                        command = "xz -dc ${sq(archivePath)} | $tarBin -xpf - -C ${sq(rootfsPath)}",
+                        timeoutMs = 300_000L,
+                        cancelToken = cancelToken
                     )
                     if (res.isSuccess) return
                     onStatus("System xz failed (${res.exitCode}), falling back to pure-Java XZ...")
@@ -2700,16 +2959,18 @@ EOF
                 archiveFile = archiveFile,
                 decompressWrapper = { raw -> XZInputStream(raw) },
                 tarBin = tarBin,
-                rootfsPath = rootfsPath
+                rootfsPath = rootfsPath,
+                cancelToken = cancelToken
             )
             return
         }
 
         if (lower.endsWith(".tar.gz") || lower.endsWith(".tgz")) {
             onStatus("Extracting .tar.gz with root tar...")
-            val res = RootManager.exec(
-                "$tarBin -xzpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
-                timeoutMs = 300_000L
+            val res = execCancellable(
+                command = "$tarBin -xzpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
+                timeoutMs = 300_000L,
+                cancelToken = cancelToken
             )
             if (res.isSuccess) return
             onStatus("Direct tar -xzpf failed (${res.exitCode}), piping GZIP -> root tar...")
@@ -2717,16 +2978,18 @@ EOF
                 archiveFile = archiveFile,
                 decompressWrapper = { raw -> GZIPInputStream(raw) },
                 tarBin = tarBin,
-                rootfsPath = rootfsPath
+                rootfsPath = rootfsPath,
+                cancelToken = cancelToken
             )
             return
         }
 
         if (lower.endsWith(".tar.bz2") || lower.endsWith(".tbz2")) {
             onStatus("Extracting .tar.bz2 with root tar...")
-            val res = RootManager.exec(
-                "$tarBin -xjpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
-                timeoutMs = 300_000L
+            val res = execCancellable(
+                command = "$tarBin -xjpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
+                timeoutMs = 300_000L,
+                cancelToken = cancelToken
             )
             if (!res.isSuccess) {
                 throw RuntimeException("Failed to extract .tar.bz2: ${res.combinedOutput}")
@@ -2735,9 +2998,10 @@ EOF
         }
 
         onStatus("Extracting archive with root tar...")
-        val res = RootManager.exec(
-            "$tarBin -xpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
-            timeoutMs = 300_000L
+        val res = execCancellable(
+            command = "$tarBin -xpf ${sq(archivePath)} -C ${sq(rootfsPath)}",
+            timeoutMs = 300_000L,
+            cancelToken = cancelToken
         )
         if (!res.isSuccess) {
             throw RuntimeException("Failed to extract archive: ${res.combinedOutput}")
@@ -2748,8 +3012,10 @@ EOF
         archiveFile: File,
         decompressWrapper: (InputStream) -> InputStream,
         tarBin: String,
-        rootfsPath: String
+        rootfsPath: String,
+        cancelToken: InstallCancelToken
     ) {
+        cancelToken.throwIfCancelled()
         val tarProcess = ProcessBuilder(
             *RootManager.buildSuCommandArgs("$tarBin -xpf - -C ${sq(rootfsPath)}")
         ).redirectErrorStream(true).start()
@@ -2769,20 +3035,31 @@ EOF
         readerThread.start()
 
         var catProcess: Process? = null
-        val rawStream: InputStream = if (archiveFile.canRead()) {
-            BufferedInputStream(FileInputStream(archiveFile), 65536)
-        } else {
-            catProcess = ProcessBuilder(
-                *RootManager.buildSuCommandArgs("cat ${sq(archiveFile.absolutePath)}")
-            ).start()
-            BufferedInputStream(catProcess.inputStream, 65536)
+        val unregisterAbort = cancelToken.registerAbort {
+            runCatching { tarProcess.destroyForcibly() }
+            runCatching { catProcess?.destroyForcibly() }
         }
 
         try {
+            val rawStream: InputStream = if (archiveFile.canRead()) {
+                BufferedInputStream(FileInputStream(archiveFile), 65536)
+            } else {
+                val cp = ProcessBuilder(
+                    *RootManager.buildSuCommandArgs("cat ${sq(archiveFile.absolutePath)}")
+                ).start()
+                catProcess = cp
+                if (cancelToken.isCancelled) {
+                    runCatching { cp.destroyForcibly() }
+                    cancelToken.throwIfCancelled()
+                }
+                BufferedInputStream(cp.inputStream, 65536)
+            }
+
             decompressWrapper(rawStream).use { input ->
                 BufferedOutputStream(tarProcess.outputStream, 65536).use { out ->
                     val buffer = ByteArray(65536)
                     while (true) {
+                        cancelToken.throwIfCancelled()
                         val n = input.read(buffer)
                         if (n < 0) break
                         out.write(buffer, 0, n)
@@ -2791,23 +3068,29 @@ EOF
                 }
             }
         } finally {
+            unregisterAbort()
             catProcess?.destroy()
             readerThread.join(5000)
         }
 
+        cancelToken.throwIfCancelled()
         val exitCode = tarProcess.waitFor()
+        cancelToken.throwIfCancelled()
         if (exitCode != 0) {
             throw RuntimeException("Root tar extraction failed (exit $exitCode): ${errOutput.toString().take(400)}")
         }
     }
 
-    private fun resolveDownloadUrl(source: DownloadSource): String {
+    private fun resolveDownloadUrl(
+        source: DownloadSource,
+        cancelToken: InstallCancelToken = InstallCancelToken()
+    ): String {
         return when (source) {
             is DownloadSource.DirectUrl -> source.url
 
             is DownloadSource.AlpineLatest -> {
                 try {
-                    val yaml = fetchText("https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml")
+                    val yaml = fetchText("https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/aarch64/latest-releases.yaml", cancelToken)
                     val match = Regex("""file:\s*(alpine-minirootfs-[0-9.]+-aarch64\.tar\.gz)""").find(yaml)
                     val file = match?.groupValues?.getOrNull(1)
                     if (!file.isNullOrBlank()) {
@@ -2815,6 +3098,8 @@ EOF
                     } else {
                         source.fallbackUrl
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     source.fallbackUrl
                 }
@@ -2822,7 +3107,7 @@ EOF
 
             is DownloadSource.UbuntuBaseLatest -> {
                 try {
-                    val html = fetchText(source.releaseDirUrl)
+                    val html = fetchText(source.releaseDirUrl, cancelToken)
                     val files = Regex("""ubuntu-base-[0-9.]+-base-arm64\.tar\.gz""")
                         .findAll(html)
                         .map { it.value }
@@ -2835,13 +3120,15 @@ EOF
                     } else {
                         source.fallbackUrl
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     source.fallbackUrl
                 }
             }
 
             is DownloadSource.LxcLatest -> {
-                val html = fetchText(source.baseDirUrl)
+                val html = fetchText(source.baseDirUrl, cancelToken)
                 val dirs = Regex("""([0-9]{8}_[0-9]{2}:[0-9]{2})""")
                     .findAll(html)
                     .map { it.groupValues[1] }
@@ -2855,7 +3142,7 @@ EOF
 
             is DownloadSource.VoidLatest -> {
                 try {
-                    val html = fetchText(source.baseDirUrl)
+                    val html = fetchText(source.baseDirUrl, cancelToken)
                     val files = Regex("""void-aarch64-ROOTFS-[0-9]+\.tar\.xz""")
                         .findAll(html)
                         .map { it.value }
@@ -2868,6 +3155,8 @@ EOF
                     } else {
                         source.fallbackUrl
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Throwable) {
                     source.fallbackUrl
                 }
@@ -2875,16 +3164,37 @@ EOF
         }
     }
 
-    private fun openConnectionFollowingRedirects(urlStr: String, maxRedirects: Int = 6): HttpURLConnection {
+    private fun openConnectionFollowingRedirects(
+        urlStr: String,
+        maxRedirects: Int = 6,
+        rangeStart: Long = 0L,
+        cancelToken: InstallCancelToken = InstallCancelToken()
+    ): HttpURLConnection {
         var currentUrl = urlStr
         repeat(maxRedirects) {
+            cancelToken.throwIfCancelled()
             val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                 instanceFollowRedirects = false
-                connectTimeout = 20_000
-                readTimeout = 60_000
-                setRequestProperty("User-Agent", "ChLinux/1.1 (Android; ARM64)")
+                connectTimeout = 25_000
+                readTimeout = 45_000
+                setRequestProperty("User-Agent", "ChLinux/2.4 (Android; ARM64)")
+                setRequestProperty("Accept-Encoding", "identity")
+                if (rangeStart > 0L) {
+                    setRequestProperty("Range", "bytes=$rangeStart-")
+                }
             }
-            val code = conn.responseCode
+            val unregister = cancelToken.registerAbort {
+                runCatching { conn.disconnect() }
+            }
+            val code = try {
+                conn.responseCode
+            } catch (t: Throwable) {
+                unregister()
+                runCatching { conn.disconnect() }
+                cancelToken.throwIfCancelled()
+                throw t
+            }
+            unregister()
             if (code in listOf(301, 302, 303, 307, 308)) {
                 val loc = conn.getHeaderField("Location")
                 conn.disconnect()
@@ -2893,55 +3203,171 @@ EOF
                 }
                 currentUrl = URL(URL(currentUrl), loc).toString()
             } else {
-                if (code !in 200..299) {
-                    conn.disconnect()
-                    throw RuntimeException("HTTP $code while accessing $currentUrl")
+                if (code in 200..299 || (code == 416 && rangeStart > 0L)) {
+                    return conn
                 }
-                return conn
+                conn.disconnect()
+                throw HttpStatusException(code, "HTTP $code while accessing $currentUrl")
             }
         }
         throw RuntimeException("Too many redirects while downloading $urlStr")
     }
 
-    private fun fetchText(urlStr: String): String {
-        val conn = openConnectionFollowingRedirects(urlStr)
+    private fun fetchText(
+        urlStr: String,
+        cancelToken: InstallCancelToken = InstallCancelToken()
+    ): String {
+        val conn = openConnectionFollowingRedirects(urlStr, cancelToken = cancelToken)
+        val unregister = cancelToken.registerAbort {
+            runCatching { conn.disconnect() }
+        }
         return try {
             conn.inputStream.bufferedReader().use { it.readText() }
+        } catch (t: Throwable) {
+            cancelToken.throwIfCancelled()
+            throw t
         } finally {
+            unregister()
             conn.disconnect()
         }
     }
 
-    private fun downloadFileWithProgress(
+    private suspend fun downloadFileWithProgress(
         urlStr: String,
         destFile: File,
-        onProgress: (downloaded: Long, total: Long) -> Unit
+        cancelToken: InstallCancelToken = InstallCancelToken(),
+        onRetryNotice: (String) -> Unit = {},
+        onProgress: (downloaded: Long, total: Long, bytesPerSec: Long) -> Unit
     ) {
-        val conn = openConnectionFollowingRedirects(urlStr)
-        try {
-            val total = conn.contentLengthLong
-            var downloaded = 0L
-            var lastEmitTime = 0L
-            BufferedInputStream(conn.inputStream, 65536).use { input ->
-                FileOutputStream(destFile).use { output ->
-                    val buf = ByteArray(32768)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        val now = System.currentTimeMillis()
-                        if (now - lastEmitTime >= 150L) {
-                            lastEmitTime = now
-                            onProgress(downloaded, total)
-                        }
-                    }
-                    output.flush()
+        if (destFile.exists()) {
+            destFile.delete()
+        }
+
+        val backoffMs = listOf(1500L, 3000L, 5000L, 8000L)
+        val contentRangeRegex = Regex("""bytes\s+(\d+)-(\d+)/(\d+|\*)""", RegexOption.IGNORE_CASE)
+        val totalRangeRegex = Regex("""bytes\s+\*/(\d+)""", RegexOption.IGNORE_CASE)
+
+        var knownTotal = -1L
+        var attempt = 0
+        while (true) {
+            cancelToken.throwIfCancelled()
+            val reqRangeStart = if (destFile.exists()) destFile.length() else 0L
+            var downloaded = reqRangeStart
+            var conn: HttpURLConnection? = null
+            var unregisterAbort: () -> Unit = {}
+
+            try {
+                conn = openConnectionFollowingRedirects(
+                    urlStr = urlStr,
+                    rangeStart = reqRangeStart,
+                    cancelToken = cancelToken
+                )
+                val activeConn = conn
+                unregisterAbort = cancelToken.registerAbort {
+                    runCatching { activeConn.disconnect() }
                 }
+
+                val code = activeConn.responseCode
+                val contentRange = activeConn.getHeaderField("Content-Range")
+                val append: Boolean
+
+                if (code == 416) {
+                    val totalFrom416 = contentRange?.let { totalRangeRegex.find(it)?.groupValues?.getOrNull(1)?.toLongOrNull() }
+                    if (totalFrom416 != null && downloaded >= totalFrom416 && downloaded > 0L) {
+                        onProgress(downloaded, totalFrom416, 0L)
+                        return
+                    }
+                    destFile.delete()
+                    knownTotal = -1L
+                    throw IOException("Server returned HTTP 416 for offset $reqRangeStart; restarting download")
+                } else if (code == 206 && reqRangeStart > 0L) {
+                    val match = contentRange?.let { contentRangeRegex.find(it) }
+                    val startByte = match?.groupValues?.getOrNull(1)?.toLongOrNull()
+                    val totalHeader = match?.groupValues?.getOrNull(3)?.takeIf { it != "*" }?.toLongOrNull()
+                    if (startByte != reqRangeStart) {
+                        destFile.delete()
+                        knownTotal = -1L
+                        throw IOException("Invalid Content-Range ($contentRange); restarting download")
+                    }
+                    if (totalHeader != null && totalHeader > 0L) {
+                        knownTotal = totalHeader
+                    }
+                    append = true
+                } else {
+                    downloaded = 0L
+                    val cl = activeConn.contentLengthLong
+                    knownTotal = if (cl > 0L) cl else -1L
+                    append = false
+                }
+
+                var lastEmitTime = System.currentTimeMillis()
+                var bytesSinceLastEmit = 0L
+                var smoothedSpeed = 0L
+                onProgress(downloaded, knownTotal, 0L)
+
+                BufferedInputStream(activeConn.inputStream, 131072).use { input ->
+                    BufferedOutputStream(FileOutputStream(destFile, append), 262144).use { output ->
+                        val buf = ByteArray(65536)
+                        while (true) {
+                            cancelToken.throwIfCancelled()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            bytesSinceLastEmit += n
+                            val now = System.currentTimeMillis()
+                            val elapsedMs = now - lastEmitTime
+                            if (elapsedMs >= 400L) {
+                                val instantSpeed = (bytesSinceLastEmit * 1000L) / elapsedMs.coerceAtLeast(1L)
+                                smoothedSpeed = if (smoothedSpeed == 0L) {
+                                    instantSpeed
+                                } else {
+                                    ((smoothedSpeed * 7L) + (instantSpeed * 3L)) / 10L
+                                }
+                                lastEmitTime = now
+                                bytesSinceLastEmit = 0L
+                                onProgress(downloaded, knownTotal, smoothedSpeed)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                cancelToken.throwIfCancelled()
+                if (downloaded <= 0L) {
+                    throw IOException("Downloaded file is empty")
+                }
+                if (knownTotal > 0L && downloaded < knownTotal) {
+                    throw IOException("Incomplete download (${formatBytes(downloaded)} / ${formatBytes(knownTotal)})")
+                }
+                onProgress(downloaded, knownTotal, 0L)
+                return
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                cancelToken.throwIfCancelled()
+                if (t is HttpStatusException && t.code in 400..499 && t.code != 408 && t.code != 429 && t.code != 416) {
+                    throw t
+                }
+                if (attempt >= backoffMs.size) {
+                    throw t
+                }
+                val partialSize = if (destFile.exists()) destFile.length() else 0L
+                val waitMs = backoffMs[attempt]
+                val waitSec = (waitMs / 1000L).coerceAtLeast(1L)
+                val reason = t.message ?: t::class.java.simpleName
+                val resumeLabel = if (partialSize > 0L) {
+                    "Resuming from ${formatBytes(partialSize)}"
+                } else {
+                    "Retrying download"
+                }
+                onRetryNotice("Connection interrupted ($reason). $resumeLabel in ${waitSec}s (retry ${attempt + 1}/${backoffMs.size})...")
+                attempt++
+                delay(waitMs)
+            } finally {
+                unregisterAbort()
+                runCatching { conn?.disconnect() }
             }
-            onProgress(downloaded, total)
-        } finally {
-            conn.disconnect()
         }
     }
 

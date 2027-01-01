@@ -1,6 +1,7 @@
 package com.chlinux.app.ui.screens
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
@@ -31,6 +32,7 @@ import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -49,23 +51,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroCatalog
 import com.chlinux.app.distro.DistroCatalogItem
 import com.chlinux.app.distro.InstallProgress
 import com.chlinux.app.distro.InstalledDistro
-import kotlinx.coroutines.launch
+import com.chlinux.app.distro.RootfsInstallManager
+import com.chlinux.app.distro.RootfsInstallRequest
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,7 +80,6 @@ fun SetupScreen(
     onInstallComplete: (InstalledDistro) -> Unit
 ) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
     val cs = MaterialTheme.colorScheme
 
     var selectedCatalogItem by remember { mutableStateOf<DistroCatalogItem?>(null) }
@@ -95,22 +99,13 @@ fun SetupScreen(
             pickedArchiveName = resolvedName
             customSourceInput = resolvedName
             if (customSourceName.isBlank() || customSourceName == "Custom Linux") {
-                customSourceName = resolvedName
-                    .removeSuffix(".tar.zst")
-                    .removeSuffix(".tar.xz")
-                    .removeSuffix(".tar.gz")
-                    .removeSuffix(".tar.bz2")
-                    .removeSuffix(".tgz")
-                    .removeSuffix(".txz")
-                    .removeSuffix(".tzst")
-                    .removeSuffix(".tar")
+                customSourceName = RootfsInstallRequest.stripArchiveSuffix(resolvedName)
                     .ifBlank { "Custom Linux" }
             }
         }
     }
 
-    var activeInstall by remember { mutableStateOf<InstallProgress?>(null) }
-    var isInstalling by remember { mutableStateOf(false) }
+    val activeInstall by RootfsInstallManager.progress.collectAsState()
 
     Scaffold(
         containerColor = cs.background,
@@ -134,8 +129,19 @@ fun SetupScreen(
                     }
                 },
                 navigationIcon = {
-                    if (canNavigateBack && !isInstalling) {
-                        IconButton(onClick = onBack) {
+                    if (canNavigateBack) {
+                        IconButton(onClick = {
+                            val current = activeInstall
+                            if (current != null && !current.isRunning) {
+                                val installed = current.installedDistro
+                                RootfsInstallManager.clearIfFinished()
+                                if (current.isComplete && installed != null) {
+                                    onInstallComplete(installed)
+                                    return@IconButton
+                                }
+                            }
+                            onBack()
+                        }) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                 contentDescription = "Back"
@@ -146,23 +152,29 @@ fun SetupScreen(
             )
         }
     ) { innerPadding ->
-        if (activeInstall != null) {
+        val progress = activeInstall
+        if (progress != null) {
             InstallProgressView(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
-                progress = activeInstall!!,
+                progress = progress,
+                canNavigateBack = canNavigateBack,
+                onMoveToBackground = onBack,
+                onCancel = {
+                    RootfsInstallManager.cancelInstall(context)
+                },
                 onContinueHome = {
-                    val installed = activeInstall?.installedDistro
-                    activeInstall = null
-                    isInstalling = false
+                    val installed = progress.installedDistro
+                    RootfsInstallManager.clearIfFinished()
                     if (installed != null) {
                         onInstallComplete(installed)
+                    } else {
+                        onBack()
                     }
                 },
                 onRetryOrDismiss = {
-                    activeInstall = null
-                    isInstalling = false
+                    RootfsInstallManager.clearIfFinished()
                 }
             )
         } else {
@@ -289,24 +301,17 @@ fun SetupScreen(
                         val chosen = itemToConfirm
                         val chosenName = customInstanceName
                         selectedCatalogItem = null
-                        isInstalling = true
-                        activeInstall = InstallProgress(
-                            stage = "Starting Installation",
-                            detail = "Preparing ${chosen.name}...",
-                            progress = null,
-                            logLines = listOf("-> Starting installation of ${chosen.name}")
+                        val started = RootfsInstallManager.startCatalogInstall(
+                            context = context,
+                            item = chosen,
+                            customName = chosenName
                         )
-                        scope.launch {
-                            val result = ChrootManager.installFromCatalog(
-                                context = context,
-                                item = chosen,
-                                customName = chosenName,
-                                onProgress = { prog -> activeInstall = prog }
-                            )
-                            isInstalling = false
-                            if (result != null) {
-                                onInstallComplete(result)
-                            }
+                        if (!started) {
+                            Toast.makeText(
+                                context,
+                                "Another installation is already running",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 ) {
@@ -381,34 +386,26 @@ fun SetupScreen(
                         val src = customSourceInput
                         val name = customSourceName
                         showCustomSourceDialog = false
-                        isInstalling = true
-                        activeInstall = InstallProgress(
-                            stage = "Starting Import",
-                            detail = if (uri != null) uriFileName else src,
-                            progress = null,
-                            logLines = listOf("-> Starting custom rootfs import: ${if (uri != null) uriFileName else src}")
-                        )
-                        scope.launch {
-                            val result = if (uri != null) {
-                                ChrootManager.installFromContentUri(
-                                    context = context,
-                                    uri = uri,
-                                    fileNameHint = uriFileName,
-                                    customName = name,
-                                    onProgress = { prog -> activeInstall = prog }
-                                )
-                            } else {
-                                ChrootManager.installFromLocalOrCustomUrl(
-                                    context = context,
-                                    sourcePathOrUrl = src,
-                                    customName = name,
-                                    onProgress = { prog -> activeInstall = prog }
-                                )
-                            }
-                            isInstalling = false
-                            if (result != null) {
-                                onInstallComplete(result)
-                            }
+                        val started = if (uri != null) {
+                            RootfsInstallManager.startContentUriInstall(
+                                context = context,
+                                uri = uri,
+                                fileNameHint = uriFileName,
+                                customName = name
+                            )
+                        } else {
+                            RootfsInstallManager.startLocalOrUrlInstall(
+                                context = context,
+                                sourcePathOrUrl = src,
+                                customName = name
+                            )
+                        }
+                        if (!started) {
+                            Toast.makeText(
+                                context,
+                                "Another installation is already running",
+                                Toast.LENGTH_SHORT
+                            ).show()
                         }
                     }
                 ) {
@@ -522,11 +519,20 @@ private fun MetaTag(text: String) {
 private fun InstallProgressView(
     modifier: Modifier,
     progress: InstallProgress,
+    canNavigateBack: Boolean,
+    onMoveToBackground: () -> Unit,
+    onCancel: () -> Unit,
     onContinueHome: () -> Unit,
     onRetryOrDismiss: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val logScroll = rememberScrollState()
+
+    val titleText = if (progress.targetName.isNotBlank()) {
+        "${progress.stage} • ${progress.targetName}"
+    } else {
+        progress.stage
+    }
+    val pct = progress.progress?.let { (it.coerceIn(0f, 1f) * 100f).toInt() }
 
     Column(
         modifier = modifier.padding(16.dp),
@@ -535,26 +541,63 @@ private fun InstallProgressView(
         ElevatedCard(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (!progress.isError && !progress.isComplete) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(24.dp),
-                            strokeWidth = 2.6.dp
-                        )
-                    } else {
-                        Icon(
-                            imageVector = if (progress.isError) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
-                            contentDescription = null,
-                            tint = if (progress.isError) cs.error else cs.primary,
-                            modifier = Modifier.size(26.dp)
-                        )
+                    when {
+                        progress.isRunning -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(24.dp),
+                                strokeWidth = 2.6.dp
+                            )
+                        }
+                        progress.isError -> {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = cs.error,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        progress.isCancelled -> {
+                            Icon(
+                                imageVector = Icons.Rounded.ErrorOutline,
+                                contentDescription = null,
+                                tint = cs.onSurfaceVariant,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                tint = cs.primary,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        Text(
-                            text = progress.stage,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = titleText,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (progress.isRunning && pct != null) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = cs.primary
+                                )
+                            }
+                        }
                         Text(
                             text = progress.detail,
                             style = MaterialTheme.typography.bodySmall,
@@ -563,68 +606,122 @@ private fun InstallProgressView(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(14.dp))
-
-                if (!progress.isError && !progress.isComplete) {
+                if (progress.isRunning) {
+                    Spacer(modifier = Modifier.height(14.dp))
                     if (progress.progress != null) {
                         LinearProgressIndicator(
-                            progress = { progress.progress },
+                            progress = { progress.progress.coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth()
                         )
                     } else {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Running in background — safe to leave the app.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
                 }
             }
         }
 
-        OutlinedCard(
+        InstallLogCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .weight(1f)
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "INSTALL LOG",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(logScroll),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                .weight(1f),
+            logLines = progress.logLines
+        )
+
+        when {
+            progress.isRunning -> {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    progress.logLines.forEach { line ->
-                        Text(
-                            text = line,
-                            color = if (line.startsWith("!!")) cs.error else cs.onSurface,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
-                        )
+                    if (canNavigateBack) {
+                        OutlinedButton(
+                            onClick = onMoveToBackground,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                        ) {
+                            Text("Background")
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onCancel,
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = cs.error
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                    ) {
+                        Text("Cancel")
                     }
                 }
             }
-        }
 
-        if (progress.isComplete) {
-            Button(
-                onClick = onContinueHome,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
-            ) {
-                Text("Continue to Home")
+            progress.isComplete -> {
+                Button(
+                    onClick = onContinueHome,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text("Continue to Home")
+                }
             }
-        } else if (progress.isError) {
-            OutlinedButton(
-                onClick = onRetryOrDismiss,
+
+            progress.isError || progress.isCancelled -> {
+                OutlinedButton(
+                    onClick = onRetryOrDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text(if (progress.isError) "Back & Retry" else "Back to Catalog")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InstallLogCard(
+    modifier: Modifier,
+    logLines: List<String>
+) {
+    val cs = MaterialTheme.colorScheme
+    val logScroll = rememberScrollState()
+
+    LaunchedEffect(logLines.size) {
+        logScroll.animateScrollTo(logScroll.maxValue)
+    }
+
+    OutlinedCard(modifier = modifier) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "INSTALL LOG",
+                style = MaterialTheme.typography.labelSmall,
+                color = cs.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp)
+                    .fillMaxSize()
+                    .verticalScroll(logScroll),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("Back & Retry")
+                logLines.forEach { line ->
+                    Text(
+                        text = line,
+                        color = if (line.startsWith("!!")) cs.error else cs.onSurface,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                }
             }
         }
     }

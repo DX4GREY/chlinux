@@ -32,9 +32,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DesktopWindows
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -95,7 +97,10 @@ import com.chlinux.app.R
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroOverviewItem
 import com.chlinux.app.distro.HostSystemStats
+import com.chlinux.app.distro.InstallBannerMode
+import com.chlinux.app.distro.InstallProgress
 import com.chlinux.app.distro.InstalledDistro
+import com.chlinux.app.distro.RootfsInstallManager
 import com.chlinux.app.distro.VncConfig
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.terminal.ChrootSessionManager
@@ -138,7 +143,10 @@ fun HomeScreen(
     onSetupVncDesktop: (InstalledDistro, desktopEnv: String, password: String) -> Unit,
     onInstallVncAudio: (InstalledDistro) -> Unit,
     onSaveVncConfig: (InstalledDistro, VncConfig) -> Unit,
-    onEnableTermuxX11: (InstalledDistro) -> Unit
+    onEnableTermuxX11: (InstalledDistro) -> Unit,
+    onOpenInstallProgress: () -> Unit = {},
+    onCancelInstall: () -> Unit = {},
+    onDismissInstallStatus: () -> Unit = {}
 ) {
     val cs = MaterialTheme.colorScheme
     val uiConfig = LocalUiAppearanceConfig.current
@@ -146,6 +154,7 @@ fun HomeScreen(
 
     val activeSessions by ChrootSessionManager.sessions.collectAsState()
     val wakeLockHolders by ChrootSessionManager.wakeLockHolders.collectAsState()
+    val installBannerMode by RootfsInstallManager.bannerMode.collectAsState()
 
     var showAboutDialog by remember { mutableStateOf(false) }
     var showSearchBar by remember { mutableStateOf(false) }
@@ -367,6 +376,17 @@ fun HomeScreen(
                             wakeLockCount = wakeLockHolders.size,
                             onResume = { onResumeSession(activeSessions.last()) },
                             onCloseAll = onCloseAllSessions
+                        )
+                    }
+                }
+
+                // Active / Failed RootFS Download Banner (isolated observer so only this card recomposes)
+                if (installBannerMode != InstallBannerMode.NONE) {
+                    item(key = "active_install_banner") {
+                        ActiveInstallBannerHost(
+                            onOpenProgress = onOpenInstallProgress,
+                            onCancel = onCancelInstall,
+                            onDismiss = onDismissInstallStatus
                         )
                     }
                 }
@@ -987,6 +1007,127 @@ private fun ActiveSessionsBanner(
                     tint = cs.onSecondaryContainer,
                     modifier = Modifier.size(18.dp)
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActiveInstallBannerHost(
+    onOpenProgress: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val progress by RootfsInstallManager.progress.collectAsState()
+    val current = progress ?: return
+    if (current.isRunning || current.isError) {
+        ActiveInstallBanner(
+            progress = current,
+            onOpenProgress = onOpenProgress,
+            onCancel = onCancel,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+@Composable
+private fun ActiveInstallBanner(
+    progress: InstallProgress,
+    onOpenProgress: () -> Unit,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val isErr = progress.isError
+    val containerColor = if (isErr) cs.errorContainer else cs.primaryContainer
+    val contentColor = if (isErr) cs.onErrorContainer else cs.onPrimaryContainer
+    val targetSuffix = if (progress.targetName.isNotBlank()) " • ${progress.targetName}" else ""
+    val title = if (isErr) {
+        "Install Failed$targetSuffix"
+    } else {
+        "${progress.stage}$targetSuffix"
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenProgress),
+        colors = CardDefaults.cardColors(containerColor = containerColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = if (isErr) Icons.Rounded.ErrorOutline else Icons.Rounded.CloudDownload,
+                    contentDescription = null,
+                    tint = contentColor,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = progress.detail.ifBlank {
+                            if (isErr) "Tap Log to inspect the error" else "Downloading in background..."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = contentColor.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                FilledTonalButton(
+                    onClick = onOpenProgress,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Text(
+                        text = if (isErr) "Log" else "View",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                IconButton(
+                    onClick = if (isErr) onDismiss else onCancel,
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = if (isErr) "Dismiss install status" else "Cancel installation",
+                        tint = contentColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            if (!isErr) {
+                if (progress.progress != null) {
+                    LinearProgressIndicator(
+                        progress = { progress.progress.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                    )
+                }
             }
         }
     }

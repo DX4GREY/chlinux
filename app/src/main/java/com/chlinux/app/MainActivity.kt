@@ -47,9 +47,11 @@ import androidx.core.content.IntentCompat
 import com.chlinux.app.distro.ChrootManager
 import com.chlinux.app.distro.DistroOverviewItem
 import com.chlinux.app.distro.InstalledDistro
+import com.chlinux.app.distro.RootfsInstallManager
 import com.chlinux.app.root.RootManager
 import com.chlinux.app.root.RootStatus
 import com.chlinux.app.service.ChrootTerminalService
+import com.chlinux.app.service.RootfsInstallService
 import com.chlinux.app.terminal.ChrootSessionManager
 import com.chlinux.app.terminal.TerminalPrefs
 import com.chlinux.app.ui.components.ProcessingOverlay
@@ -108,6 +110,8 @@ class MainActivity : ComponentActivity() {
 
     private val pendingOpenTerminal = MutableStateFlow<PendingTerminalTarget?>(null)
     private val pendingShare = MutableStateFlow<PendingSharePayload?>(null)
+    private val pendingOpenInstallProgress = MutableStateFlow(false)
+    private val pendingOpenInstalledDistroId = MutableStateFlow<String?>(null)
 
     var volumeKeyInterceptor: ((keyCode: Int, isDown: Boolean) -> Boolean)? = null
 
@@ -131,6 +135,7 @@ class MainActivity : ComponentActivity() {
     ) { granted ->
         if (granted) {
             ChrootTerminalService.sync(this)
+            RootfsInstallService.refreshNotification(this)
         }
     }
 
@@ -148,7 +153,11 @@ class MainActivity : ComponentActivity() {
                     pendingOpenTerminal = pendingOpenTerminal,
                     onConsumedPendingOpen = { pendingOpenTerminal.value = null },
                     pendingShare = pendingShare,
-                    onConsumedPendingShare = { pendingShare.value = null }
+                    onConsumedPendingShare = { pendingShare.value = null },
+                    pendingOpenInstallProgress = pendingOpenInstallProgress,
+                    onConsumedPendingInstallProgress = { pendingOpenInstallProgress.value = false },
+                    pendingOpenInstalledDistroId = pendingOpenInstalledDistroId,
+                    onConsumedPendingInstalledDistroId = { pendingOpenInstalledDistroId.value = null }
                 )
             }
         }
@@ -172,6 +181,15 @@ class MainActivity : ComponentActivity() {
                         autoMount = false
                     )
                 }
+            }
+
+            RootfsInstallService.ACTION_OPEN_INSTALL_PROGRESS -> {
+                pendingOpenInstallProgress.value = true
+            }
+
+            RootfsInstallService.ACTION_OPEN_INSTALL_COMPLETE -> {
+                val distroId = intent.getStringExtra(RootfsInstallService.EXTRA_DISTRO_ID).orEmpty()
+                pendingOpenInstalledDistroId.value = distroId
             }
 
             ACTION_LAUNCH_DISTRO_SHORTCUT -> {
@@ -216,7 +234,11 @@ private fun ChLinuxApp(
     pendingOpenTerminal: MutableStateFlow<PendingTerminalTarget?>,
     onConsumedPendingOpen: () -> Unit,
     pendingShare: MutableStateFlow<PendingSharePayload?>,
-    onConsumedPendingShare: () -> Unit
+    onConsumedPendingShare: () -> Unit,
+    pendingOpenInstallProgress: MutableStateFlow<Boolean>,
+    onConsumedPendingInstallProgress: () -> Unit,
+    pendingOpenInstalledDistroId: MutableStateFlow<String?>,
+    onConsumedPendingInstalledDistroId: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -236,6 +258,10 @@ private fun ChLinuxApp(
 
     val pendingTarget by pendingOpenTerminal.collectAsState()
     val sharePayload by pendingShare.collectAsState()
+    val openInstallProgress by pendingOpenInstallProgress.collectAsState()
+    val openInstalledDistroId by pendingOpenInstalledDistroId.collectAsState()
+    val completedDistro by RootfsInstallManager.completedDistro.collectAsState()
+    var lastNotifiedCompletedId by remember { mutableStateOf<String?>(null) }
 
     fun loadSizesInBackground(items: List<DistroOverviewItem>, forceRefresh: Boolean) {
         for (item in items) {
@@ -335,6 +361,26 @@ private fun ChLinuxApp(
                 }
             }
 
+            if (pendingOpenInstallProgress.value) {
+                onConsumedPendingInstallProgress()
+                route = AppRoute.Setup(canGoBack = true)
+                return
+            }
+
+            val completedId = pendingOpenInstalledDistroId.value
+            if (completedId != null) {
+                onConsumedPendingInstalledDistroId()
+                RootfsInstallManager.clearIfFinished()
+                val match = if (completedId.isNotBlank()) {
+                    installed.firstOrNull { it.distro.id == completedId }?.distro
+                        ?: ChrootManager.loadInstalledDistros().firstOrNull { it.id == completedId }
+                } else {
+                    null
+                }
+                route = if (match != null) AppRoute.DistroDetail(match) else AppRoute.Home
+                return
+            }
+
             val target = pendingOpenTerminal.value
             val resolved = if (target != null) {
                 resolvePendingTarget(target, installed) { msg ->
@@ -379,6 +425,42 @@ private fun ChLinuxApp(
         }
     }
 
+    LaunchedEffect(openInstallProgress, rootStatus?.granted, route) {
+        if (!openInstallProgress) return@LaunchedEffect
+        if (rootStatus?.granted != true) return@LaunchedEffect
+        if (route is AppRoute.Splash) return@LaunchedEffect
+        onConsumedPendingInstallProgress()
+        route = AppRoute.Setup(canGoBack = true)
+    }
+
+    LaunchedEffect(openInstalledDistroId, rootStatus?.granted, route) {
+        val targetId = openInstalledDistroId ?: return@LaunchedEffect
+        if (rootStatus?.granted != true) return@LaunchedEffect
+        if (route is AppRoute.Splash) return@LaunchedEffect
+        onConsumedPendingInstalledDistroId()
+        RootfsInstallManager.clearIfFinished()
+        val refreshed = refreshHomeDistros(forceSizeRefresh = false)
+        val match = if (targetId.isNotBlank()) {
+            refreshed.firstOrNull { it.distro.id == targetId }?.distro
+                ?: ChrootManager.loadInstalledDistros().firstOrNull { it.id == targetId }
+        } else {
+            null
+        }
+        route = if (match != null) AppRoute.DistroDetail(match) else AppRoute.Home
+    }
+
+    LaunchedEffect(completedDistro?.id, rootStatus?.granted) {
+        val completed = completedDistro ?: return@LaunchedEffect
+        if (rootStatus?.granted == true && lastNotifiedCompletedId != completed.id) {
+            lastNotifiedCompletedId = completed.id
+            RootfsInstallManager.consumeCompletedDistro()
+            refreshHomeDistros(forceSizeRefresh = false)
+            if (route !is AppRoute.Setup) {
+                Toast.makeText(context, "${completed.name} installed!", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     LaunchedEffect(pendingTarget, rootStatus?.granted) {
         val target = pendingTarget ?: return@LaunchedEffect
         if (rootStatus?.granted != true) return@LaunchedEffect
@@ -417,7 +499,12 @@ private fun ChLinuxApp(
             }
             is AppRoute.Setup -> {
                 if (current.canGoBack) {
+                    val currentInstall = RootfsInstallManager.progress.value
+                    if (currentInstall != null && !currentInstall.isRunning) {
+                        RootfsInstallManager.clearIfFinished()
+                    }
                     route = AppRoute.Home
+                    scope.launch { refreshHomeDistros(forceSizeRefresh = false) }
                 }
             }
             else -> Unit
@@ -472,7 +559,19 @@ private fun ChLinuxApp(
                         scope.launch { refreshHomeDistros(forceSizeRefresh = true) }
                     },
                     onAddDistro = {
+                        if (!RootfsInstallManager.isRunning()) {
+                            RootfsInstallManager.clearIfFinished()
+                        }
                         route = AppRoute.Setup(canGoBack = true)
+                    },
+                    onOpenInstallProgress = {
+                        route = AppRoute.Setup(canGoBack = true)
+                    },
+                    onCancelInstall = {
+                        RootfsInstallManager.cancelInstall(context)
+                    },
+                    onDismissInstallStatus = {
+                        RootfsInstallManager.clearIfFinished()
                     },
                     onOpenSettings = {
                         route = AppRoute.Settings
